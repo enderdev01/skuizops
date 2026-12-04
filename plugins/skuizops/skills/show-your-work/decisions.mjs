@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import { isMain } from "../../scripts/scope.mjs";
 
+const RESULTS = ["open", "pass", "fail", "blocked", "skipped", "reverted"];
 const HEADER = "ts\tphase\tdecision\tevidence\tresult\n";
 
 // One TSV cell: no tabs or newlines, and a leading quote when a spreadsheet would treat it as a formula.
@@ -34,6 +35,7 @@ export function ensureGitignore(root) {
 export function appendDecision(root, fields) {
   const missing = ["phase", "decision", "evidence", "result"].filter((name) => !cell(fields[name]));
   if (missing.length) return { ok: false, error: `missing ${missing.join(", ")}` };
+  if (!RESULTS.includes(cell(fields.result))) return { ok: false, error: `result must be one of ${RESULTS.join(", ")}` };
   ensureGitignore(root);
   const dir = join(root, ".skuizops");
   mkdirSync(dir, { recursive: true });

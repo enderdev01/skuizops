@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendDecision, cell, ensureGitignore } from "../skills/show-your-work/decisions.mjs";
@@ -41,6 +41,14 @@ describe("decision log append", () => {
     const result = appendDecision(dir, { phase: "verify", decision: " ", evidence: "cmd", result: "pass" });
     assert.equal(result.ok, false);
     assert.match(result.error, /decision/);
+  });
+
+  it("rejects a result outside the allowed values and writes nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "decisions-"));
+    const bad = spawnSync(process.execPath, [script.pathname, "append", "--phase", "verify", "--decision", "d", "--evidence", "e", "--result", "bogus"], { cwd: dir, encoding: "utf8" });
+    assert.equal(bad.status, 1);
+    for (const value of ["open", "pass", "fail", "blocked", "skipped", "reverted"]) assert.match(bad.stderr, new RegExp(value));
+    assert.equal(existsSync(join(dir, ".skuizops", "decisions.tsv")), false);
   });
 
   it("the CLI appends one row and fails when a flag is missing", () => {
