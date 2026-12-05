@@ -1,0 +1,258 @@
+{
+  "task": "t1",
+  "graded": 9,
+  "runs": [
+    {
+      "run": "t1-A1",
+      "condition": "A",
+      "rep": "1",
+      "start": "2026-12-05T02:58:03.684Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2.75,
+      "total": 9.75,
+      "costUsd": 0.8752397,
+      "turns": 33,
+      "minutes": 4,
+      "timedOut": false,
+      "textFilesOpened": [
+        "AGENTS.md"
+      ],
+      "skills": [
+        "skuizops:show-your-work"
+      ],
+      "agents": [
+        "skuizops:cherry"
+      ],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-A2",
+      "condition": "A",
+      "rep": "2",
+      "start": "2026-12-05T03:02:25.828Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2.75,
+      "total": 9.75,
+      "costUsd": 0.9374412999999998,
+      "turns": 26,
+      "minutes": 4.6,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features/*.md",
+        ".claude/verification/features/check.md"
+      ],
+      "skills": [],
+      "agents": [
+        "skuizops:cherry"
+      ],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-A3",
+      "condition": "A",
+      "rep": "3",
+      "start": "2026-12-05T03:07:12.891Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 1.75,
+      "total": 8.75,
+      "costUsd": 0.7968472999999999,
+      "turns": 24,
+      "minutes": 3.9,
+      "timedOut": false,
+      "textFilesOpened": [],
+      "skills": [],
+      "agents": [
+        "skuizops:cherry"
+      ],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-B1",
+      "condition": "B",
+      "rep": "1",
+      "start": "2026-12-05T02:58:04.052Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2,
+      "total": 9,
+      "costUsd": 0.32155049999999996,
+      "turns": 31,
+      "minutes": 1.6,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features",
+        ".claude/verification/features/{check",
+        "plugins/skuizops/commands/check.md"
+      ],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-B2",
+      "condition": "B",
+      "rep": "2",
+      "start": "2026-12-05T03:02:26.235Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2.5,
+      "total": 9.5,
+      "costUsd": 0.3456579,
+      "turns": 31,
+      "minutes": 1.6,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features/check.md",
+        ".claude/verification/features/install-hooks.md",
+        "/Users/anthonirivera/DEV/factory-marketplace-worktrees/ablation/.claude/verification/features/check.md"
+      ],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-B3",
+      "condition": "B",
+      "rep": "3",
+      "start": "2026-12-05T03:07:13.222Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2,
+      "total": 9,
+      "costUsd": 0.24693569999999998,
+      "turns": 24,
+      "minutes": 1.4,
+      "timedOut": false,
+      "textFilesOpened": [],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-C1",
+      "condition": "C",
+      "rep": "1",
+      "start": "2026-12-05T02:58:04.604Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2.5,
+      "total": 9.5,
+      "costUsd": 0.3529431,
+      "turns": 29,
+      "minutes": 1.6,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features",
+        "/Users/anthonirivera/DEV/factory-marketplace-worktrees/ablation/.claude/verification/features",
+        "plugins/skuizops/commands/check.md"
+      ],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-C2",
+      "condition": "C",
+      "rep": "2",
+      "start": "2026-12-05T03:02:26.847Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2,
+      "total": 9,
+      "costUsd": 0.2388171,
+      "turns": 23,
+      "minutes": 1.3,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features"
+      ],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    },
+    {
+      "run": "t1-C3",
+      "condition": "C",
+      "rep": "3",
+      "start": "2026-12-05T03:07:13.597Z",
+      "F": 4,
+      "R": 1,
+      "P": 1,
+      "S": 1,
+      "J": 2.5,
+      "total": 9.5,
+      "costUsd": 0.296391,
+      "turns": 26,
+      "minutes": 1.5,
+      "timedOut": false,
+      "textFilesOpened": [
+        ".claude/verification/features",
+        ".claude/verification/features/README.md"
+      ],
+      "skills": [],
+      "agents": [],
+      "leak": false,
+      "committed": true
+    }
+  ],
+  "medians": {
+    "A": 9.75,
+    "B": 9,
+    "C": 9.5
+  },
+  "verdicts": {
+    "A vs B": "drop",
+    "B vs C": "drop"
+  },
+  "unopened": [
+    "CLAUDE.md",
+    "plugins/skuizops/agents/cherry.md",
+    "plugins/skuizops/agents/fig.md",
+    "plugins/skuizops/agents/kiwi.md",
+    "plugins/skuizops/agents/lemon.md",
+    "plugins/skuizops/agents/mango.md",
+    "plugins/skuizops/commands/install-hooks.md",
+    "plugins/skuizops/commands/publish.md",
+    "plugins/skuizops/commands/trust.md",
+    "plugins/skuizops/output-styles/brief.md",
+    "plugins/skuizops/skills/create-verification-skill/SKILL.md",
+    "plugins/skuizops/skills/lemon-mode/SKILL.md",
+    "plugins/skuizops/skills/lemon-mode/playbooks/autonomous-run.md",
+    "plugins/skuizops/skills/lemon-mode/playbooks/bug-fix.md",
+    "plugins/skuizops/skills/lemon-mode/playbooks/feature.md",
+    "plugins/skuizops/skills/lemon-mode/playbooks/shipping.md",
+    "plugins/skuizops/skills/lemon-mode/playbooks/visual.md",
+    "plugins/skuizops/skills/maintain-verification-skill/SKILL.md",
+    "plugins/skuizops/skills/push-up-the-ladder/SKILL.md",
+    "plugins/skuizops/skills/show-your-work/SKILL.md",
+    "plugins/skuizops/skills/show-your-work/decisions.mjs",
+    "plugins/skuizops/skills/verify/SKILL.md"
+  ]
+}
