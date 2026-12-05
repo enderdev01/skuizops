@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One-command setup for a human: npx github:enderdev01/skuizops
-// Installs or updates the marketplace and plugin, turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
+// Installs or updates the marketplace and the plugin for this project (project scope), turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { setupCodex } from "./codex.mjs";
 import { check, format } from "../plugins/skuizops/scripts/check.mjs";
 import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
-import { isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
+import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
 
 const run = promisify(execFile);
@@ -22,8 +22,12 @@ const REPO = "enderdev01/skuizops";
 
 export const encodeProjectDir = (dir) => dir.replace(/[^A-Za-z0-9]/g, "-");
 export const pickMarketplaceAction = (list) => (list.some((m) => m.name === MARKETPLACE) ? "update" : "add");
-export const pickPluginAction = (list) => (list.some((p) => p.id === PLUGIN) ? "update" : "install");
-export const pluginVersion = (list) => list.find((p) => p.id === PLUGIN)?.version ?? null;
+// The plugin is installed per project: its hooks and guards must not run in every session of the user.
+// `claude plugin list --json` lists the project-scope installs of every project, so match the one of dir.
+export const pluginHere = (list, dir) => list.find((p) => p.id === PLUGIN && p.scope === "project" && typeof p.projectPath === "string" && fold(p.projectPath) === fold(dir)) ?? null;
+export const pickPluginAction = (list, dir) => (pluginHere(list, dir) ? "update" : "install");
+export const pluginVersion = (list, dir) => pluginHere(list, dir)?.version ?? null;
+export const hasUserPlugin = (list) => list.some((p) => p.id === PLUGIN && p.scope === "user");
 
 const LEMON = "skuizops:lemon";
 // The plugin's name before the rename: that agent no longer exists, so it is ours to replace, not the user's choice.
@@ -271,6 +275,7 @@ const runShown = (cmd, args, cwd) =>
       .on("error", reject)
       .on("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(" ")} failed with ${signal ?? `exit code ${code}`}`)))));
 const claude = (...args) => run("claude", args, { maxBuffer: 1 << 24 });
+const claudeIn = (cwd, ...args) => run("claude", args, { cwd, maxBuffer: 1 << 24 });
 const claudeJson = async (...args) => JSON.parse((await claude(...args)).stdout);
 const gitRoot = async (cwd) => {
   try {
@@ -302,15 +307,21 @@ async function main() {
     return { status: "ok", text: action === "add" ? "added" : "updated" };
   }));
 
+  const root = await gitRoot(cwd);
+  const project = root ?? cwd;
+  // Claude Code reads enabledPlugins from the folder the session starts in: a subfolder session needs its own install.
+  const pluginDirs = root && real(cwd) !== real(root) ? [project, cwd] : [project];
   track(await step("Plugin", async () => {
     const before = await claudeJson("plugin", "list", "--json");
-    env.oldVersion = pluginVersion(before);
-    await claude("plugin", pickPluginAction(before), PLUGIN);
-    env.newVersion = pluginVersion(await claudeJson("plugin", "list", "--json"));
-    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed after the install`);
-    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion}` };
-    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}` };
-    return { status: "skip", text: `already up to date (v${env.newVersion})` };
+    env.oldVersion = pluginVersion(before, project);
+    for (const dir of pluginDirs) await claudeIn(dir, "plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project");
+    const after = await claudeJson("plugin", "list", "--json");
+    env.newVersion = pluginVersion(after, project);
+    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
+    const details = hasUserPlugin(after) ? [`also installed for your user, so it runs in every folder. To keep it to its projects, re-run this setup in each of them, then: claude plugin uninstall ${PLUGIN} --scope user`] : [];
+    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion} for this project`, details };
+    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}`, details };
+    return { status: "skip", text: `already up to date (v${env.newVersion})`, details };
   }));
 
   track(await step("Auto-update", async () => {
@@ -320,7 +331,6 @@ async function main() {
     return { status: r.status, text: r.message };
   }));
 
-  const root = await gitRoot(cwd);
   track(await step("Git hooks", async () => {
     if (!root) return { status: "skip", text: "not a git repository" };
     const { actions, backups } = installHooks(cwd);
@@ -330,7 +340,6 @@ async function main() {
     return { status: changes.length ? "ok" : "skip", text: changes.length ? "" : "up to date", details: upToDate ? [...changes, `${upToDate} files up to date`] : changes };
   }));
 
-  const project = root ?? cwd;
   track(await step("Trust", async () => {
     if (isTrusted(project)) return { status: "skip", text: "already trusted" };
     trust(project);

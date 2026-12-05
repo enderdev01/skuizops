@@ -54,7 +54,7 @@ npx github:enderdev01/skuizops
 
 That is all. The command:
 
-- installs or updates the marketplace and the plugin;
+- installs or updates the marketplace and the plugin, for this project only (`--scope project`, never for your whole user);
 - turns on auto-update: new versions install on their own when Claude Code starts (an explicit `false` is kept);
 - installs the git hooks (if you edited one, it keeps a `.local-<date>` copy before replacing it);
 - marks the project as trusted and sets `lemon` as the default agent (without overwriting your settings);
@@ -86,7 +86,8 @@ It leaves alone the third-party skills (ponytail, engram, unslop, stageshow), Pl
 
 ```bash
 claude plugin marketplace add enderdev01/skuizops
-claude plugin install skuizops@juicebar
+# from the root of each project: the plugin runs only in the projects that install it
+claude plugin install skuizops@juicebar --scope project
 ```
 
 Then, in each project under `~/DEV`:

@@ -10,7 +10,7 @@ import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { uninstallCodex } from "./codex.mjs";
 import { sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
-import { real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
+import { fold, real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
 
 const run = promisify(execFile);
 const MARKETPLACE = "juicebar";
@@ -163,14 +163,32 @@ const noClaude = (e) => {
   throw e;
 };
 
-// exec(cmd, args) -> Promise, throws on failure.
-export async function uninstallPlugin(exec) {
+const ours = (list) => list.filter((p) => p.id === PLUGIN);
+const installedIn = (p, dir) => p.scope === "project" && typeof p.projectPath === "string" && fold(p.projectPath) === fold(dir);
+
+// exec(cmd, args, opts) -> Promise, throws on failure. Removes the project-scope install of each dir, and a user-scope
+// one (older setups installed for the user, so it ran in every folder). Other projects keep theirs.
+export async function uninstallPlugin(exec, dirs) {
   try {
-    if (!(await claudeJson(exec, "plugin", "list", "--json")).some((p) => p.id === PLUGIN)) return { status: "skip", message: "not installed" };
-    await exec("claude", ["plugin", "uninstall", PLUGIN]);
+    const list = ours(await claudeJson(exec, "plugin", "list", "--json"));
+    const here = dirs.filter((dir) => list.some((p) => installedIn(p, dir)));
+    const user = list.some((p) => p.scope === "user");
+    if (!here.length && !user) return { status: "skip", message: "not installed" };
+    for (const dir of here) await exec("claude", ["plugin", "uninstall", PLUGIN, "--scope", "project"], { cwd: dir });
+    if (user) await exec("claude", ["plugin", "uninstall", PLUGIN, "--scope", "user"]);
     return { status: "ok", message: "removed" };
   } catch (e) {
     return noClaude(e);
+  }
+}
+
+// True while another project still has the plugin: its marketplace must stay.
+export async function pluginElsewhere(exec) {
+  try {
+    return ours(await claudeJson(exec, "plugin", "list", "--json")).length > 0;
+  } catch (e) {
+    if (e?.code === "ENOENT") return false;
+    throw e;
   }
 }
 
@@ -190,8 +208,8 @@ export const planLines = (project) => [
   `Git hooks: delete the unedited hook and guard files listed in ${project}/.githooks/.skuizops.json, then the manifest, empty folders and core.hooksPath`,
   `Trust: remove ${project} from the trust list`,
   `Project: remove "agent" (if skuizops:lemon) and "outputStyle" (if brief) from ${project}/.claude/settings.json, and the unedited .claude/output-styles/brief.md`,
-  `User: remove extraKnownMarketplaces.${MARKETPLACE} from ~/.claude/settings.json`,
-  `Claude: claude plugin uninstall ${PLUGIN}, then claude plugin marketplace remove ${MARKETPLACE} (each only if present)`,
+  `User: remove extraKnownMarketplaces.${MARKETPLACE} from ~/.claude/settings.json, unless another project still uses skuizops`,
+  `Claude: claude plugin uninstall ${PLUGIN} for this project (and for your user, if installed there), then claude plugin marketplace remove ${MARKETPLACE} unless another project still uses it`,
   `Codex (only if codex is installed): delete ~/.codex/agents/skuizops-*.toml, the skuizops:lemon block in ${project}/.codex/config.toml, codex plugin remove ${PLUGIN}, codex plugin marketplace remove ${MARKETPLACE}`,
   "Left alone: ponytail, engram, unslop, stageshow, Playwright, and your .claude/verification and scripts/control.mjs",
 ];
@@ -206,7 +224,7 @@ const defaultAsk = async (question) => {
 };
 
 // ui: { step, out, MARK, dim } from setup.mjs. Returns the exit code.
-export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args) => run(cmd, args, { maxBuffer: 1 << 24 }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
+export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
   let root = null;
   try {
     root = (await exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"])).stdout.trim();
@@ -243,9 +261,15 @@ export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(),
     track(await step(`Lemon orchestrator (${basename(sub)})`, async () => asStep(removeLemonAgent(sub))));
     track(await step(`Output style (${basename(sub)})`, async () => asStep(removeOutputStyle(sub))));
   }
-  track(await step("Marketplace setting", async () => asStep(removeMarketplaceEntry(home))));
-  track(await step("Plugin", async () => asStep(await uninstallPlugin(exec))));
-  track(await step("Marketplace", async () => asStep(await removeMarketplace(exec))));
+  let elsewhere = false;
+  track(await step("Plugin", async () => {
+    const r = asStep(await uninstallPlugin(exec, sub ? [project, sub] : [project]));
+    elsewhere = await pluginElsewhere(exec);
+    return r;
+  }));
+  const kept = { status: "skip", text: "kept: another project still uses skuizops" };
+  track(await step("Marketplace setting", async () => (elsewhere ? kept : asStep(removeMarketplaceEntry(home)))));
+  track(await step("Marketplace", async () => (elsewhere ? kept : asStep(await removeMarketplace(exec)))));
   track({ status: (await uninstallCodex({ step, out, MARK, dim }, { home, root: project, exec })) ? "fail" : "ok" });
   out("");
   if (others.length) {

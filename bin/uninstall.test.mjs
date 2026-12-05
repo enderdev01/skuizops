@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { trustFile } from "../plugins/skuizops/scripts/scope.mjs";
-import { removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
+import { pluginElsewhere, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
 import { setOutputStyle } from "./setup.mjs";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "skuizops-un-")));
@@ -174,25 +174,34 @@ describe("removeMarketplaceEntry", () => {
 describe("claude commands", () => {
   const fake = (plugins, marketplaces) => {
     const calls = [];
-    const exec = async (cmd, args) => {
-      calls.push(args.join(" "));
+    const exec = async (cmd, args, opts) => {
+      calls.push(`${args.join(" ")}${opts?.cwd ? ` @${opts.cwd}` : ""}`);
       if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify(plugins) };
       if (args.join(" ") === "plugin marketplace list --json") return { stdout: JSON.stringify(marketplaces) };
       return { stdout: "" };
     };
     return { exec, calls };
   };
+  const at = (scope, projectPath) => ({ id: "skuizops@juicebar", scope, projectPath });
   it("skips both when not installed", async () => {
     const { exec, calls } = fake([], []);
-    assert.equal((await uninstallPlugin(exec)).status, "skip");
+    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "skip");
     assert.equal((await removeMarketplace(exec)).status, "skip");
     assert.ok(!calls.some((c) => /uninstall|remove/.test(c)));
   });
-  it("runs both when installed", async () => {
-    const { exec, calls } = fake([{ id: "skuizops@juicebar" }], [{ name: "juicebar" }]);
-    assert.equal((await uninstallPlugin(exec)).status, "ok");
+  it("skips when only another project has it", async () => {
+    const { exec, calls } = fake([at("project", "/work/b")], []);
+    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "skip");
+    assert.equal(await pluginElsewhere(exec), true);
+    assert.ok(!calls.some((c) => /uninstall/.test(c)));
+  });
+  it("removes this project's install in its folder, and a user-scope one", async () => {
+    const { exec, calls } = fake([at("project", "/work/a"), at("project", "/work/b"), at("user")], [{ name: "juicebar" }]);
+    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "ok");
     assert.equal((await removeMarketplace(exec)).status, "ok");
-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar"));
+    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project @/work/a"));
+    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope user"));
+    assert.ok(!calls.some((c) => c.includes("@/work/b")));
     assert.ok(calls.includes("plugin marketplace remove juicebar"));
   });
 });
@@ -217,8 +226,10 @@ describe("claude not installed", () => {
     const exec = async () => {
       throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
     };
-    for (const r of [await uninstallPlugin(exec), await removeMarketplace(exec)]) assert.deepEqual(r, { status: "skip", message: "Claude Code not found" });
-    await assert.rejects(uninstallPlugin(async () => { throw new Error("boom"); }), /boom/);
+    for (const r of [await uninstallPlugin(exec, ["/work/a"]), await removeMarketplace(exec)]) assert.deepEqual(r, { status: "skip", message: "Claude Code not found" });
+    assert.equal(await pluginElsewhere(exec), false);
+    await assert.rejects(uninstallPlugin(async () => { throw new Error("boom"); }, ["/work/a"]), /boom/);
+    await assert.rejects(pluginElsewhere(async () => { throw new Error("boom"); }), /boom/);
   });
 });
 
@@ -250,11 +261,14 @@ describe("uninstall end to end", () => {
     mkdirSync(dirname(trust), { recursive: true });
     writeFileSync(trust, `/other/a\n${root}\n# mine\n/other/b\n`);
     const calls = [];
-    const exec = async (cmd, args) => {
+    // Stateful: an uninstall in a folder drops that folder's project-scope entry.
+    const plugins = [{ id: "skuizops@juicebar", scope: "project", projectPath: root }];
+    const exec = async (cmd, args, opts) => {
       if (cmd === "git") return { stdout: execFileSync("git", args, { encoding: "utf8" }) };
       calls.push(args.join(" "));
-      if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify([{ id: "skuizops@juicebar" }]) };
+      if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify(plugins) };
       if (args.join(" ") === "plugin marketplace list --json") return { stdout: JSON.stringify([{ name: "juicebar" }]) };
+      if (args.join(" ") === "plugin uninstall skuizops@juicebar --scope project") plugins.splice(plugins.findIndex((p) => p.projectPath === opts?.cwd), 1);
       return { stdout: "" };
     };
     const lines = [];
@@ -267,7 +281,7 @@ describe("uninstall end to end", () => {
     };
     const ui = { step, out: (s) => lines.push(s), MARK: { ok: "ok", fail: "fail" }, dim: (s) => s };
     const go = (opts) => uninstall(ui, { cwd: root, home, env: { HOME: home }, exec, ...opts });
-    return { root, home, trust, calls, lines, go };
+    return { root, home, trust, calls, lines, go, plugins };
   };
   const mutating = (calls) => calls.filter((c) => /uninstall|remove/.test(c));
 
@@ -296,8 +310,17 @@ describe("uninstall end to end", () => {
     assert.deepEqual(read(root), { model: "x" });
     assert.deepEqual(read(home), { theme: "dark", extraKnownMarketplaces: { other: { x: 1 } } });
     assert.equal(readFileSync(trust, "utf8"), "/other/a\n# mine\n/other/b\n");
-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar"));
+    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project"));
     assert.ok(calls.includes("plugin marketplace remove juicebar"));
+  });
+  it("answer y while another project has the plugin: keeps the marketplace and its setting", async () => {
+    const { home, calls, lines, go, plugins } = setup();
+    plugins.push({ id: "skuizops@juicebar", scope: "project", projectPath: "/other/a" });
+    assert.equal(await go({ isTTY: true, ask: async () => "y" }), 0);
+    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project"));
+    assert.ok(!calls.includes("plugin marketplace remove juicebar"));
+    assert.deepEqual(read(home).extraKnownMarketplaces, { juicebar: { a: 1 }, other: { x: 1 } });
+    assert.ok(!lines.some((l) => /fail/.test(l)));
   });
   it("run from a subfolder: also removes lemon and the output style there, and lists them in the plan", async () => {
     const { root, lines, go } = setup();
