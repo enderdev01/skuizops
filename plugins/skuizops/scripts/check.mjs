@@ -57,7 +57,8 @@ function agentRow({ settings, problem }, pluginRoot, session) {
   const fix = session ? `set "agent": "${LEMON}" in ${session}/.claude/settings.json (run ${INSTALL} from ${session})` : `set "agent": "${LEMON}" in .claude/settings.json`;
   if (problem) return fail("default agent", `.claude/settings.json is ${problem}: fix it, then ${fix}`);
   const agent = settings.agent;
-  if (agent === undefined) return fail("default agent", `no agent is set: ${fix}`);
+  if (agent === undefined && settings.env?.SKUIZOPS_DEFAULT_AGENT === "none") return info("default agent", "none, by choice (env.SKUIZOPS_DEFAULT_AGENT)");
+  if (agent === undefined) return fail("default agent", `no agent is set: ${fix}, or set env.SKUIZOPS_DEFAULT_AGENT to "none" to run without one`);
   if (typeof agent !== "string") return fail("default agent", `agent must be a string: ${fix}`);
   if (agent.startsWith("dev-factory:")) return fail("default agent", `${agent} is the old name: ${fix}`);
   const name = agent.startsWith("skuizops:") ? agent.slice("skuizops:".length) : null;

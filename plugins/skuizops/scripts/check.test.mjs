@@ -97,6 +97,16 @@ describe("check", () => {
     assert.equal(s.row("default agent").status, "fail");
   });
 
+  it("informs instead of failing when the project opts out of a default agent", () => {
+    const s = sandbox();
+    const settings = (env) => writeFileSync(join(s.project, ".claude", "settings.json"), JSON.stringify({ env }));
+    settings({ SKUIZOPS_DEFAULT_AGENT: "none" });
+    assert.equal(format(s.row("default agent")), "info default agent: none, by choice (env.SKUIZOPS_DEFAULT_AGENT)");
+    assert.equal(notice(s.rows()), "");
+    settings({ SKUIZOPS_DEFAULT_AGENT: "off" });
+    assert.match(format(s.row("default agent")), /^FAIL default agent .*SKUIZOPS_DEFAULT_AGENT to "none"/);
+  });
+
   it("only informs about the user's own agent", () => {
     const s = sandbox();
     s.setAgent("mine");
