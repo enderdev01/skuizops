@@ -47,6 +47,38 @@ describe("zero dependencies", () => {
   });
 });
 
+// Each hook module exports its own entry points under these names.
+const ENTRY = new Set(["run", "message", "main"]);
+const EXPORTED = /^export\s+(?:async\s+)?function\s+(\w+)/gm;
+const DECLARED = /^(?:export\s+)?(?:async\s+)?function\s+(\w+)|^(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(/gm;
+
+// sources: [file, text] pairs. Returns each declaration of a helper another module already exports.
+export function redeclared(sources) {
+  const owner = new Map();
+  for (const [file, text] of sources) for (const m of text.matchAll(EXPORTED)) if (!ENTRY.has(m[1])) owner.set(m[1], file);
+  const found = [];
+  for (const [file, text] of sources) {
+    for (const m of text.matchAll(DECLARED)) {
+      const home = owner.get(m[1] ?? m[2]);
+      if (home && home !== file) found.push(`${file}: ${m[1] ?? m[2]} (exported by ${home})`);
+    }
+  }
+  return found;
+}
+
+describe("one home per helper", () => {
+  it("flags a module that redeclares a sibling's export (the rule can fail)", () => {
+    const sources = [["a.mjs", "export function isNewer(a, b) {}\nexport function run() {}"], ["b.mjs", "const isNewer = (x) => x;\nexport function run() {}"]];
+    assert.deepEqual(redeclared(sources), ["b.mjs: isNewer (exported by a.mjs)"]);
+  });
+
+  it("plugin scripts and skills import an exported helper instead of redeclaring it", () => {
+    const all = ["plugins/skuizops/scripts", "plugins/skuizops/skills"].flatMap((d) => files(join(root, d))).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"));
+    assert.ok(all.length > 10);
+    assert.deepEqual(redeclared(all.map((f) => [f.slice(root.length), readFileSync(f, "utf8")])), []);
+  });
+});
+
 describe("agent-facing files", () => {
   it("AGENTS.md stays under 1 KB", () => {
     assert.ok(statSync(join(root, "AGENTS.md")).size < 1024);
