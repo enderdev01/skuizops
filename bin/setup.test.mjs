@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, recommendedSkills, setAutoUpdate, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
+import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, hasUserPlugin, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, pluginVersion, recommendedSkills, setAutoUpdate, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
 
 describe("encodeProjectDir", () => {
   it("replaces every non-alphanumeric character with a dash", () => {
@@ -35,10 +35,18 @@ describe("add vs update", () => {
     assert.equal(pickMarketplaceAction([{ name: "other" }]), "add");
     assert.equal(pickMarketplaceAction([{ name: "other" }, { name: "juicebar" }]), "update");
   });
-  it("plugin", () => {
-    assert.equal(pickPluginAction([]), "install");
-    assert.equal(pickPluginAction([{ id: "skuizops@other" }]), "install");
-    assert.equal(pickPluginAction([{ id: "skuizops@juicebar", version: "1" }]), "update");
+  it("plugin: updates only this project's install, never counts a user or other project's one", () => {
+    const here = "/work/a";
+    const at = (scope, projectPath, version = "1") => ({ id: "skuizops@juicebar", scope, projectPath, version });
+    assert.equal(pickPluginAction([], here), "install");
+    assert.equal(pickPluginAction([{ id: "skuizops@other", scope: "project", projectPath: here }], here), "install");
+    assert.equal(pickPluginAction([at("user")], here), "install");
+    assert.equal(pickPluginAction([at("project", "/work/b")], here), "install");
+    assert.equal(pickPluginAction([at("project", "/work/b"), at("project", here)], here), "update");
+    assert.equal(pluginVersion([at("project", "/work/b", "1"), at("project", here, "2")], here), "2");
+    assert.equal(pluginVersion([at("user")], here), null);
+    assert.equal(hasUserPlugin([at("project", here)]), false);
+    assert.equal(hasUserPlugin([at("project", here), at("user")]), true);
   });
 });
 

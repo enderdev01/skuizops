@@ -54,7 +54,7 @@ npx github:enderdev01/skuizops
 
 Eso es todo. El comando:
 
-- instala o actualiza el marketplace y el plugin;
+- instala o actualiza el marketplace y el plugin, solo para este proyecto (`--scope project`, nunca para todo tu usuario);
 - activa el auto-update: las versiones nuevas se instalan solas al abrir Claude Code (si lo tienes en `false`, lo respeta);
 - instala los hooks de git (si editaste alguno, guarda una copia `.local-<fecha>` antes de reemplazarlo);
 - marca el proyecto como confiable y deja a `lemon` como agente por defecto (sin pisar tu configuración);
@@ -89,7 +89,8 @@ No toca las skills de terceros (ponytail, engram, unslop, stageshow), Playwright
 
 ```bash
 claude plugin marketplace add enderdev01/skuizops
-claude plugin install skuizops@juicebar
+# desde la raíz de cada proyecto: el plugin corre solo en los proyectos que lo instalan
+claude plugin install skuizops@juicebar --scope project
 ```
 
 Luego, en cada proyecto dentro de `~/DEV`:
