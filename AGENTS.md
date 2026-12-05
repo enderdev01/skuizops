@@ -7,7 +7,6 @@ Rules that a hook, test or lint can enforce live there, not here; this file stay
 - `node scripts/control.mjs doctor`: setup check.
 - `node scripts/control.mjs verify`: the gate; the Stop hook runs it.
 - `node scripts/control.mjs bench`: runs each guard as its hook does.
-- `.claude/verification/features/README.md`: how to exercise each feature.
 
 ## Not checked by any hook
 
