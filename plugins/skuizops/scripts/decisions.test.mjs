@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendDecision, cell, ensureGitignore } from "../skills/show-your-work/decisions.mjs";
+import { appendDecision, cell, ensureGitignore, stats } from "../skills/show-your-work/decisions.mjs";
 
 const script = new URL("../skills/show-your-work/decisions.mjs", import.meta.url);
 
@@ -49,6 +49,17 @@ describe("decision log append", () => {
     assert.equal(bad.status, 1);
     for (const value of ["open", "pass", "fail", "blocked", "skipped", "reverted"]) assert.match(bad.stderr, new RegExp(value));
     assert.equal(existsSync(join(dir, ".skuizops", "decisions.tsv")), false);
+  });
+
+  it("stats counts changes, the first cherry round of each, and capped and problem rows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "decisions-"));
+    assert.deepEqual(stats(dir), { changes: 0, cherryRounds: 0, cherryFirstPass: 0, cherryFirstFail: 0, capped: 0, problem: 0 });
+    const row = (phase, result) => appendDecision(dir, { phase, decision: "d", evidence: "e", result });
+    for (const [phase, result] of [["predicate", "open"], ["cherry", "fail"], ["cherry", "pass"], ["predicate", "open"], ["verify", "pass"], ["cherry", "pass"], ["predicate", "open"], ["cherry", "fail"], ["cherry", "fail"], ["cherry", "capped"], ["verify", "problem"]]) assert.equal(row(phase, result).ok, true);
+    assert.deepEqual(stats(dir), { changes: 3, cherryRounds: 6, cherryFirstPass: 1, cherryFirstFail: 2, capped: 1, problem: 1 });
+    const cli = spawnSync(process.execPath, [script.pathname, "stats"], { cwd: dir, encoding: "utf8" });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(cli.stdout, /^changes\t3\n/);
   });
 
   it("the CLI appends one row and fails when a flag is missing", () => {

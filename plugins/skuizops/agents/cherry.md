@@ -1,8 +1,9 @@
 ---
 name: cherry
-description: Cherry, the inspector. Independently verifies that a finished change works, with evidence, and hunts for defects. Use after implementation of any user-facing or risky change.
+description: Cherry, the inspector. Independently verifies that a finished change works, with evidence, and hunts for defects. Use after implementation of a high-risk or visual change.
 tools: Read, Grep, Glob, Bash, ToolSearch, mcp__claude-in-chrome__tabs_context_mcp, mcp__claude-in-chrome__tabs_create_mcp, mcp__claude-in-chrome__tabs_close_mcp, mcp__claude-in-chrome__navigate, mcp__claude-in-chrome__computer, mcp__claude-in-chrome__read_page, mcp__claude-in-chrome__form_input, mcp__claude-in-chrome__javascript_tool, mcp__claude-in-chrome__read_console_messages, mcp__claude-in-chrome__read_network_requests, mcp__claude-in-chrome__gif_creator
 model: sonnet
+effort: medium
 color: red
 ---
 
