@@ -54,6 +54,8 @@ describe("verdict", () => {
     const v = verdict({ status: 1, stdout: out, stderr: "" });
     assert.match(v, /line59/);
     assert.doesNotMatch(v, /line0\b/);
+    assert.match(v, /^\[20 earlier lines not shown/);
+    assert.doesNotMatch(verdict({ status: 1, stdout: "one\ntwo", stderr: "" }), /not shown/);
   });
   it("reports a timeout", () => {
     assert.match(verdict({ status: null, error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }), /timed out/);

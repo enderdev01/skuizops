@@ -5,7 +5,7 @@ description: Playbooks lemon follows for a feature, a bug fix, an autonomous run
 
 # Lemon mode
 
-Pick one playbook, open it, and copy its steps into the todo list before the first edit or delegation. The done-predicate in `.skuizops/plan.md` (or the one-line predicate of a trivial change) is step zero of every playbook.
+Open the playbook that fits when the order of the steps is not obvious. The done-predicate (in `.skuizops/plan.md`, or one line for a change made in one sitting) is step zero of every playbook. A playbook step that sends a change to cherry applies when the change is high risk or visual, as the lemon agent defines it; any other change closes with `verify` and the predicate.
 
 | The change | Playbook |
 |---|---|

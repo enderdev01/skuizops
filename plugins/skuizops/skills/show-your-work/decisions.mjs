@@ -4,7 +4,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import { isMain } from "../../scripts/scope.mjs";
 
-const RESULTS = ["open", "pass", "fail", "blocked", "skipped", "reverted"];
+// `capped`: a limit stopped the work (FAIL rounds, attempts, a timeout). `problem`: the task or its environment is broken.
+const RESULTS = ["open", "pass", "fail", "blocked", "skipped", "reverted", "capped", "problem"];
 const HEADER = "ts\tphase\tdecision\tevidence\tresult\n";
 
 // One TSV cell: no tabs or newlines, and a leading quote when a spreadsheet would treat it as a formula.
@@ -46,10 +47,38 @@ export function appendDecision(root, fields) {
   return { ok: true, file };
 }
 
+// What the log says about the checks: a change starts at each `predicate` row, and its first cherry row tells
+// whether cherry found something the author missed. `capped` and `problem` rows count limits hit and broken setups.
+export function stats(root) {
+  const file = join(root, ".skuizops", "decisions.tsv");
+  const out = { changes: 0, cherryRounds: 0, cherryFirstPass: 0, cherryFirstFail: 0, capped: 0, problem: 0 };
+  if (!existsSync(file)) return out;
+  let first = false;
+  for (const line of readFileSync(file, "utf8").split("\n").slice(1)) {
+    const [, phase, , , result] = line.split("\t");
+    if (!phase) continue;
+    if (phase === "predicate") {
+      out.changes += 1;
+      first = true;
+    }
+    if (result === "capped" || result === "problem") out[result] += 1;
+    if (phase !== "cherry") continue;
+    out.cherryRounds += 1;
+    if (first && result === "pass") out.cherryFirstPass += 1;
+    if (first && result === "fail") out.cherryFirstFail += 1;
+    first = false;
+  }
+  return out;
+}
+
 if (isMain(import.meta.url)) {
   const argv = process.argv.slice(2);
+  if (argv[0] === "stats") {
+    process.stdout.write(`${Object.entries(stats(process.cwd())).map(([k, v]) => `${k}\t${v}`).join("\n")}\n`);
+    process.exit(0);
+  }
   if (argv[0] !== "append") {
-    process.stderr.write("usage: node decisions.mjs append --phase <phase> --decision <text> --evidence <pointer> --result <result>\n");
+    process.stderr.write("usage: node decisions.mjs append --phase <phase> --decision <text> --evidence <pointer> --result <result>\n       node decisions.mjs stats\n");
     process.exit(1);
   }
   const result = appendDecision(process.cwd(), {

@@ -10,7 +10,10 @@ import { join, resolve } from "node:path";
 export function verdict(result) {
   if (result.status === 0) return null;
   if (result.error?.code === "ETIMEDOUT") return "Project verify timed out.";
-  return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-40).join("\n");
+  const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n");
+  // Say what was cut: without the marker the reader takes the tail for the whole output.
+  const cut = lines.length > 40 ? `[${lines.length - 40} earlier lines not shown: run the verify command to see them]\n` : "";
+  return `${cut}${lines.slice(-40).join("\n")}`;
 }
 
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
