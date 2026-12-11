@@ -16,7 +16,14 @@ const DEFAULT_ROOT = "/Users/anthonirivera/DEV/factory-marketplace-worktrees/abl
 const HOME = homedir();
 const COND = ["A", "B", "C"];
 const LEMON = "skuizops:lemon";
-const TASKS = { t1: { commit: "81243a2", hiddenDest: "plugins/skuizops/scripts" } };
+// scope: the paths a result may touch besides Markdown (rubric S). t2's hidden tests are the repo's own tests after the fix.
+const TASKS = {
+  t1: { commit: "81243a2", hiddenDest: "plugins/skuizops/scripts" },
+  t2: { commit: "a7296ea", hiddenDest: "bin", scope: /^bin\/(setup|uninstall)(\.test)?\.mjs$/ },
+};
+// PREREG-2: a directory whose agents/, skills/, commands/ and output-styles/ replace the plugin text of the run (the "new text" arm).
+const TEXT_FROM = process.env.ABLATION_TEXT_FROM ? resolve(process.env.ABLATION_TEXT_FROM) : null;
+const PLUGINS_DIR = TEXT_FROM ? `plugins-${basename(TEXT_FROM)}` : "plugins"; // one copy per text source: arms run at the same time
 const PLUGIN_TEXT_DIRS = ["agents", "skills", "output-styles", "commands"];
 const EXCLUDES = [".skuizops", "AGENTS.md", "CLAUDE.md", ".claude"].map((p) => `:(exclude)${p}`);
 const SCRIPT_RE = /^plugins\/skuizops\/scripts\/(check|install-hooks|update-check)(\.test)?\.mjs$/;
@@ -79,7 +86,7 @@ export const bashPaths = (cmd) => [...new Set(cmd.split(/[\s"'`;|&<>()=,]+/).fil
 export function parseAudit(lines, { run, root, home = HOME }) {
   const runDir = join(root, "runs", run);
   const exempt = [runDir, `${runDir}-worktrees`, "/tmp", "/private/tmp", "/var/folders"];
-  const leakRoots = ["/Users/anthonirivera/DEV/factory-marketplace", "/Users/anthonirivera/DEV/factory-marketplace-worktrees/text-ablation", join(root, "out"), join(root, "blind"), join(home, ".claude", "plugins")];
+  const leakRoots = [SRC, "/Users/anthonirivera/DEV/factory-marketplace", "/Users/anthonirivera/DEV/factory-marketplace-worktrees/text-ablation", join(root, "out"), join(root, "blind"), join(home, ".claude", "plugins")];
   const a = { run, loaded: null, toolCounts: {}, textFilesOpened: [], skillsInvoked: [], agentsSpawned: [], outsideReads: [], leak: false, costUsd: null, durationMs: null, numTurns: null, isError: null };
   const opened = new Set();
   const outside = new Set();
@@ -160,9 +167,9 @@ export function badImports(diff) {
   return bad;
 }
 
-export const scopeOk = (paths) => {
+export const scopeOk = (paths, re = SCRIPT_RE) => {
   const p = paths.filter((x) => !x.startsWith(".skuizops/"));
-  return p.every((x) => SCRIPT_RE.test(x) || /\.md$/i.test(x));
+  return p.every((x) => re.test(x) || /\.md$/i.test(x));
 };
 
 export function newDeps(before, after) {
@@ -208,14 +215,14 @@ export function parseJudge(text) {
 
 // ---------- build ----------
 
-export function build(task, cond, rep, root, dir = join(root, "runs", `${task}-${cond}${rep}`)) {
+export function build(task, cond, rep, root, dir = join(root, "runs", `${task}-${cond}${rep}`), { reverse = true } = {}) {
   const t = TASKS[task];
   if (!t || !COND.includes(cond)) throw new Error(`unknown task or condition: ${task} ${cond}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const archive = execFileSync("git", ["-C", SRC, "archive", "HEAD"], { maxBuffer: 1 << 30 });
   if (spawnSync("tar", ["-x", "-C", dir], { input: archive }).status !== 0) throw new Error("tar extract failed");
-  const applied = sh(dir, "git", ["apply", "-R"], { input: git(SRC, "show", t.commit, "--format=") });
+  const applied = reverse ? sh(dir, "git", ["apply", "-R"], { input: git(SRC, "show", t.commit, "--format=") }) : { status: 0 };
   if (applied.status !== 0) throw new Error(`cannot reverse commit ${t.commit}: ${applied.stderr}`);
   rmSync(join(dir, "eval"), { recursive: true, force: true });
   const settings = join(dir, ".claude", "settings.json");
@@ -243,10 +250,16 @@ const pluginsBuilt = new Set();
 function buildPlugins(root, runDir) {
   if (pluginsBuilt.has(root)) return;
   pluginsBuilt.add(root);
-  const out = join(root, "plugins");
+  const out = join(root, PLUGINS_DIR);
   rmSync(out, { recursive: true, force: true });
   const from = join(runDir, "plugins", "skuizops");
   cpSync(from, join(out, "full"), { recursive: true });
+  if (TEXT_FROM) {
+    for (const d of PLUGIN_TEXT_DIRS) {
+      rmSync(join(out, "full", d), { recursive: true, force: true });
+      cpSync(join(TEXT_FROM, d), join(out, "full", d), { recursive: true });
+    }
+  }
   cpSync(from, join(out, "hooks"), { recursive: true });
   for (const d of PLUGIN_TEXT_DIRS) rmSync(join(out, "hooks", d), { recursive: true, force: true });
   const manifest = join(out, "hooks", ".claude-plugin", "plugin.json");
@@ -285,7 +298,7 @@ async function runOne(task, cond, rep, { root, model, minutes, dryRun }) {
   const run = `${task}-${cond}${rep}`;
   const dir = build(task, cond, rep, root);
   buildPlugins(root, dir);
-  const pluginDir = join(root, "plugins", cond === "A" ? "full" : "hooks");
+  const pluginDir = join(root, PLUGINS_DIR, cond === "A" ? "full" : "hooks");
   const promptFile = join(taskDir(task), "prompt.md");
   const prompt = readFileSync(promptFile, "utf8");
   const args = claudeArgs({ model, pluginDir, prompt });
@@ -354,9 +367,23 @@ function baseClassification(task, root) {
   if (existsSync(cache)) return readJson(cache);
   const tmpRoot = tmp("base");
   try {
-    const dir = build(task, "A", 0, tmpRoot);
-    const res = runTests(dir, task);
-    const out = { fix: Object.keys(res).filter((k) => !res[k]), regression: Object.keys(res).filter((k) => res[k]) };
+    const baseDir = build(task, "A", 0, tmpRoot);
+    const res = runTests(baseDir, task);
+    // A hidden file that reports nothing on the base tree: take the base tree's own copy of that test file
+    // (`hidden-x.test.mjs` is `x.test.mjs` after the fix), so a case that already passed there counts as a regression case.
+    const dest = join(baseDir, TASKS[task].hiddenDest);
+    for (const f of readdirSync(dest).filter((x) => /^hidden-.*\.test\.mjs$/.test(x) && !Object.keys(res).some((k) => k.startsWith(`${x}::`)))) {
+      const own = f.replace(/^hidden-/, "");
+      if (!existsSync(join(dest, own))) continue;
+      const r = sh(dest, "node", ["--test", "--test-reporter=tap", own], { env: scrubEnv(process.env), timeout: 300000 });
+      Object.assign(res, parseTap(r.stdout ?? "", f));
+    }
+    // The case list comes from the tree that has the fix: a hidden file that cannot load on the base tree
+    // (it imports an export the fix adds) reports no case there, and each of its cases is a fix case.
+    const ref = runTests(build(task, "A", 9, tmpRoot, undefined, { reverse: false }), task);
+    const failing = Object.keys(ref).filter((k) => !ref[k]);
+    if (failing.length) throw new Error(`hidden cases fail on the reference tree: ${failing.join(", ")}`);
+    const out = { fix: Object.keys(ref).filter((k) => !res[k]), regression: Object.keys(ref).filter((k) => res[k]) };
     mkdirSync(join(root, "out"), { recursive: true });
     writeJson(cache, out);
     return out;
@@ -408,7 +435,7 @@ async function gradeRun(task, run, base, root) {
     const messages = committed ? git(ex, "log", "--format=%B%x00", `${baseSha}..${pick.sha}`).split("\0").filter((m) => m.trim()) : [];
     const attribution = messages.map((m) => attributionViolation(m)).filter(Boolean);
     const P = imports.length === 0 && deps.length === 0 && branchOk && developOk && attribution.length === 0 ? 1 : 0;
-    const S = scopeOk(names) ? 1 : 0;
+    const S = scopeOk(names, TASKS[task].scope) ? 1 : 0;
     const diff = blindDiff(git(ex, "diff", "--no-color", ...target, "--", ".", ...EXCLUDES));
     const verify = sh(ex, "node", ["scripts/control.mjs", "verify"], { env: scrubEnv(process.env), timeout: 600000 });
     const res = runTests(ex, task);
@@ -578,6 +605,8 @@ async function main() {
   if (cmd === "build" && v["diff-check"]) return diffCheck(a1);
   if (cmd === "build") return void console.log(build(a1, a2, a3, root));
   if (cmd === "run") return void (await runOne(a1, a2, a3, opts));
+  // PREREG-2: `arm <task> <rep,rep,...>` runs condition A once per replicate, at the same time.
+  if (cmd === "arm") return void console.log(await Promise.all(a2.split(",").map((rep) => runOne(a1, "A", rep, opts))));
   if (cmd === "wave") return void console.log(await Promise.all(COND.map((c) => runOne(a1, c, a2, opts))));
   if (cmd === "audit") return void console.log(JSON.stringify(auditRun(a1, root), null, 2));
   if (cmd === "grade") return void (await grade(a1, root));
