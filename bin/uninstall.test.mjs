@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { trustFile } from "../plugins/skuizops/scripts/scope.mjs";
-import { pluginElsewhere, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
-import { setOutputStyle } from "./setup.mjs";
+import { DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
+import { pluginElsewhere, removeDenyRules, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
+import { setDenyRules, setOutputStyle } from "./setup.mjs";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "skuizops-un-")));
 const repo = () => {
@@ -115,6 +116,33 @@ describe("removeLemonAgent", () => {
     const root = tmp();
     settingsOf(root, "{nope");
     assert.equal(removeLemonAgent(root).status, "fail");
+    assert.equal(readFileSync(join(root, ".claude", "settings.json"), "utf8"), "{nope");
+  });
+});
+
+describe("removeDenyRules", () => {
+  const env = () => ({ HOME: tmp() });
+  it("removes what setup added and keeps the user's rules, including one setup would have added", () => {
+    const root = tmp();
+    const e = env();
+    const mine = ["Read(secrets/**)", DENY[0]];
+    settingsOf(root, JSON.stringify({ model: "x", permissions: { deny: mine } }));
+    assert.equal(setDenyRules(root, { env: e }).status, "ok");
+    assert.deepEqual(removeDenyRules(root, e), { status: "ok", message: `removed ${DENY.length - 1} rules` });
+    assert.deepEqual(read(root), { model: "x", permissions: { deny: mine } });
+    assert.equal(removeDenyRules(root, e).status, "skip");
+  });
+  it("keeps rules it has no record of adding (another machine, or added by hand)", () => {
+    const root = tmp();
+    settingsOf(root, JSON.stringify({ permissions: { deny: DENY } }));
+    assert.equal(removeDenyRules(root, env()).status, "skip");
+    assert.deepEqual(read(root).permissions.deny, DENY);
+  });
+  it("skips without settings and fails on invalid JSON without writing", () => {
+    assert.equal(removeDenyRules(tmp(), env()).status, "skip");
+    const root = tmp();
+    settingsOf(root, "{nope");
+    assert.equal(removeDenyRules(root, env()).status, "fail");
     assert.equal(readFileSync(join(root, ".claude", "settings.json"), "utf8"), "{nope");
   });
 });

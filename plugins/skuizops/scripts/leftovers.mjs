@@ -48,7 +48,7 @@ export function message({ backups, branches, worktrees }) {
     branches.length && `${branches.length} merged local branch(es) (${branches.join(", ")})`,
     worktrees.length && `${worktrees.length} merged clean worktree(s) (${worktrees.join(", ")})`,
   ].filter(Boolean);
-  return `skuizops: earlier sessions left leftovers in this checkout: ${found.join("; ")}. List them to the human and ask whether to clean them. Only on a yes, run \`git worktree remove <path>\` (never \`--force\`) and \`git branch -d <name>\` (never \`-D\`); the guard blocks deleting backup files, so show the human the \`rm\` command for the backups instead. Never delete anything without a yes.`;
+  return `skuizops: earlier sessions left leftovers in this checkout: ${found.join("; ")}. List them to the human and ask whether to clean them. Only on a yes, run \`git worktree remove <path>\` (never \`--force\`) and \`git branch -d <name>\` (never \`-D\`); a deny rule blocks deleting backup files, because a backup holds the human's own edits, so show the human the \`rm\` command for the backups instead. Never delete anything without a yes.`;
 }
 
 function main() {

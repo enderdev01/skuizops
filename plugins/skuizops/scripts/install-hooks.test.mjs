@@ -7,7 +7,6 @@ import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { commandViolation } from "./path-guard.mjs";
 import { installHooks } from "./install-hooks.mjs";
 
 const scripts = fileURLToPath(new URL(".", import.meta.url));

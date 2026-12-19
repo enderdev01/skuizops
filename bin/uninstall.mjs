@@ -9,6 +9,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { uninstallCodex } from "./codex.mjs";
+import { addedTo, forgetAdded, withoutDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { fold, real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
 
@@ -114,6 +115,20 @@ export function removeLemonAgent(root) {
   delete settings.agent;
   writeSettings(file, settings);
   return { status: "ok", message: "removed" };
+}
+
+// Removes the deny rules setup recorded adding to <root>/.claude/settings.json. A rule the user had before setup, or
+// one added on another machine, stays.
+export function removeDenyRules(root, env = process.env) {
+  const file = join(real(root), ".claude", "settings.json");
+  if (!existsSync(file)) return { status: "skip", message: "no .claude/settings.json" };
+  const settings = readSettings(file);
+  if (!settings) return { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" };
+  const next = withoutDeny(settings, addedTo(file, env));
+  forgetAdded(file, env);
+  if (!next.removed) return { status: "skip", message: "no rules added by skuizops here" };
+  writeSettings(file, next.settings);
+  return { status: "ok", message: `removed ${next.removed} rules` };
 }
 
 // Removes "outputStyle" only when it is brief, and brief.md only when it is still the plugin's copy.
@@ -257,9 +272,11 @@ export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(),
   }));
   track(await step("Lemon orchestrator", async () => asStep(removeLemonAgent(project))));
   track(await step("Output style", async () => asStep(removeOutputStyle(project))));
+  track(await step("Deny rules", async () => asStep(removeDenyRules(project, env))));
   if (sub) {
     track(await step(`Lemon orchestrator (${basename(sub)})`, async () => asStep(removeLemonAgent(sub))));
     track(await step(`Output style (${basename(sub)})`, async () => asStep(removeOutputStyle(sub))));
+    track(await step(`Deny rules (${basename(sub)})`, async () => asStep(removeDenyRules(sub, env))));
   }
   let elsewhere = false;
   track(await step("Plugin", async () => {

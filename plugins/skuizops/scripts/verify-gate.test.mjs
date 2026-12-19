@@ -82,6 +82,16 @@ describe("verify gate flags changes to its own checks", () => {
     t.sh("commit", "-q", "-m", "hook");
     assert.match(JSON.parse(t.run().stdout).systemMessage, /\.githooks\/pre-push/);
   });
+  it("says so for the CI workflow, the deny rules and the review rules", () => {
+    const t = setup(true, { pass: true, git: true });
+    mkdirSync(join(t.project, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(t.project, ".github", "workflows", "verify.yml"), "x");
+    mkdirSync(join(t.project, ".claude"), { recursive: true });
+    writeFileSync(join(t.project, ".claude", "settings.json"), "{}");
+    writeFileSync(join(t.project, "REVIEW.md"), "x");
+    const message = JSON.parse(t.run().stdout).systemMessage;
+    for (const path of [".github/workflows/verify.yml", ".claude/settings.json", "REVIEW.md"]) assert.ok(message.includes(path), `${path} not flagged: ${message}`);
+  });
   it("is silent for an ordinary change", () => {
     const t = setup(true, { pass: true, git: true });
     writeFileSync(join(t.project, "src.txt"), "x");

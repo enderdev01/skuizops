@@ -1,3 +1,55 @@
 {
-  "env": { "SKUIZOPS_DEFAULT_AGENT": "none" }
+  "env": {
+    "SKUIZOPS_DEFAULT_AGENT": "none"
+  },
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.local)",
+      "Read(.env.*.local)",
+      "Read(.env.development)",
+      "Read(.env.staging)",
+      "Read(.env.production)",
+      "Read(*.pem)",
+      "Read(*.key)",
+      "Bash(git * --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear *)",
+      "Bash(git * --no-verify*)",
+      "Bash(git *core.hooksPath*)",
+      "Edit(/.githooks/**)",
+      "Edit(/scripts/guard/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(~/.config/skuizops/**)",
+      "Edit(~/.claude/plugins/**)",
+      "Bash(npm publish *)",
+      "Bash(gh repo edit *--visibility*)",
+      "Bash(gh repo delete *)",
+      "Bash(rm *.local-*)",
+      "Bash(pkill *)",
+      "Bash(killall *)",
+      "Bash(git checkout *-- *)",
+      "Bash(git checkout .*)",
+      "Bash(git checkout -f*)",
+      "Bash(git checkout --force*)",
+      "Bash(git switch -f*)",
+      "Bash(git switch --force*)",
+      "Bash(git switch *--discard-changes*)",
+      "Bash(git stash *)",
+      "Bash(git commit -n*)",
+      "Bash(git commit * -n*)",
+      "Bash(git *hooksPath*)",
+      "Bash(git *hookspath*)",
+      "Edit(/.git/**)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/.claude/settings.local.json)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.config/git/**)",
+      "Edit(~/.config/gh/**)"
+    ]
+  }
 }
