@@ -54,3 +54,26 @@ Finding that prompted it: on t2, 2 of the 6 runs without cherry (new and medium 
 ## Not covered
 
 One model (Sonnet), two tasks, both in this repository. kiwi, fig and mango are judged only by whether a run spawned them. The session model the user works with (Fable 5.2) is not run.
+
+## Addendum 3: harness-v2 text arm (written on 2026-12-19, after the runs were launched and before any result was read)
+
+- **v2**: the plugin text directories of the `feat/harness-v2` working tree (uncommitted), copied to `text-v2` and passed as `ABLATION_TEXT_FROM`. Replicates 13 to 15, on t2 and then t1. The run tree is built from HEAD (5defb52, plugin 1.4.1), so only the text differs: the harness-v2 deny rules, hooks and scripts are not part of this arm.
+- Comparators, already run: t2 against the requirement re-read arm (replicates 10 to 12, the 1.4.1 text for a task that is not high risk); t1 against the effort arm (replicates 7 to 9, the only t1 arm where cherry has `effort: medium`, as in 1.4.1). The new-text arm (4 to 6) is reported beside them.
+- Each task is graded and judged again as one set, all replicates together, so the judge scores of earlier runs change with this set. The earlier grade and judge files are kept in `out/prev-2026-12-10`.
+- Rule: as in this file, per task, median score(v2) >= median score(comparator) - 1.0 keeps the text; the cost claim holds only when median cost(v2) < median cost(comparator). The runs are 9 days apart on the same model id: a difference in cost smaller than the spread between replicates says nothing.
+
+## Addendum 4: no-new-file arm (written on 2026-12-19, before any run of this arm)
+
+Finding that prompted it: on t2, 2 of the 3 harness-v2 runs added a module under `bin/` that the request did not ask for (S = 0); none of the 12 earlier t2 runs did.
+
+- **v2-scope**: the harness-v2 text plus one rule in lemon.md: put the change in the files the request names or the code already uses, and add a new file or module only when the request asks for one. Replicates 16 to 18, t2 only. Run tree and flags as in Addendum 3.
+- t2 is high risk under harness-v2 (its CODEOWNERS lists `bin/setup.mjs` and `bin/uninstall.mjs`), so cherry is expected and the cost is not judged against the re-read arm.
+- Rule: the line stays when no run of this arm scores S = 0 and median score(v2-scope) >= median score(re-read arm) - 1.0. The judge sees all t2 runs again as one set.
+
+## Addendum 5: out-of-scope list arm (written on 2026-12-19, before any run of this arm)
+
+Finding that prompted it: re-judged as sets, all 9 harness-v2 runs score 1.0 on correctness but 0.5 on minimality, against 1.0 in most 1.4.1 runs; the judge names unrequested helpers, refactors and README rewording. The harness-v2 rewrite of lemon.md had dropped "Do not fix them" from the rule that sends anything outside the predicate to the human, and moved that rule under cherry's rounds.
+
+- **v2-list**: the harness-v2 text with the Addendum 4 line replaced by one rule in lemon.md: keep the change to what the request and its predicate need, in the files the code already uses, and list anything else for the human instead of doing it, with the reason. t2 replicates 19 to 21, then t1 replicates 16 to 18. Run tree and flags as in Addendum 3.
+- Each task is graded and judged again as one set.
+- Rule: the rule stays when, on both tasks, median score(v2-list) >= median score(1.4.1 comparator) - 1.0 and no run scores S = 0. Reported beside it, not judged: the judge's minimality per run, and median cost against harness-v2 (cherry stays required on t2 under harness-v2's CODEOWNERS).
