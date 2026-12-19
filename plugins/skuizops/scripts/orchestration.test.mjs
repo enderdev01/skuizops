@@ -49,7 +49,9 @@ describe("lemon plans before it delegates", () => {
   });
 
   it("merges only on request and then cleans without asking, never forcing unmerged work", () => {
-    const section = (name) => lemon.split(`## ${name}\n`)[1]?.split("\n## ")[0] ?? "";
+    const flow = read("../skills/git-flow/SKILL.md");
+    assert.match(lemon, /follow the `git-flow` skill/);
+    const section = (name) => flow.split(`## ${name}\n`)[1]?.split("\n## ")[0] ?? "";
     const merge = section("Merge on request");
     assert.match(merge, /that request is the approval for the merge and for the cleanup/);
     assert.match(merge, /A failing check: report it and stop/);
@@ -65,6 +67,19 @@ describe("lemon plans before it delegates", () => {
     assert.match(after, /A tip that moved after the merge, or a refused lease, holds unmerged work: report it and keep it/);
     assert.match(after, /When another session is live in this checkout, skip the switch/);
     assert.doesNotMatch(after, /ask the human whether to clean/);
+  });
+});
+
+describe("lemon stays short", () => {
+  // Procedures load on demand from skills; lemon.md is in context on every turn of every session.
+  it("keeps git procedures in the git-flow skill", () => {
+    for (const heading of ["Merge on request", "Merge conflicts", "Worktrees", "After a merge", "Leftovers", "Other live sessions", "Plugin updates"]) {
+      assert.doesNotMatch(lemon, new RegExp(`^## ${heading}$`, "m"), `${heading} is back in lemon.md`);
+    }
+  });
+  it("stays under 12 KB and has no all-caps imperatives", () => {
+    assert.ok(Buffer.byteLength(lemon) < 12 * 1024, `lemon.md is ${Buffer.byteLength(lemon)} bytes`);
+    assert.doesNotMatch(lemon, /\b(IMPORTANT|MUST|NEVER|ALWAYS)\b/);
   });
 });
 

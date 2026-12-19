@@ -4,11 +4,12 @@
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { setupCodex } from "./codex.mjs";
 import { check, format } from "../plugins/skuizops/scripts/check.mjs";
+import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
@@ -51,6 +52,27 @@ export function setLemonAgent(root) {
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(file, `${JSON.stringify({ ...settings, agent: LEMON }, null, 2)}\n`);
   return { status: "ok", message: settings.agent === OLD_LEMON ? `migrated from ${OLD_LEMON}` : "set" };
+}
+
+// Adds the skuizops deny rules to permissions.deny in <dir>/.claude/settings.json, after any rule the user has, and
+// records which ones it added so the uninstaller removes only those. `root` is the repo root when dir is a subfolder.
+export function setDenyRules(dir, { root = dir, env = process.env } = {}) {
+  const file = join(real(dir), ".claude", "settings.json");
+  let settings = {};
+  if (existsSync(file)) {
+    try {
+      settings = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      settings = null;
+    }
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" };
+  }
+  const next = withDeny(settings, denyFor(dir, root));
+  if (!next.added.length) return { status: "skip", message: "already set" };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(next.settings, null, 2)}\n`);
+  recordAdded(file, next.added, env);
+  return { status: "ok", message: `added ${next.added.length} rules` };
 }
 
 // Turns on Claude Code's auto-update for this marketplace in the user's settings (what /plugin > Marketplaces
@@ -361,9 +383,22 @@ async function main() {
     return { status: r.status, text: r.message };
   }));
 
+  track(await step("Deny rules", async () => {
+    const r = setDenyRules(project);
+    if (r.status === "fail") throw new Error(r.message);
+    if (r.status === "ok") env.configured.push("added deny rules to .claude/settings.json for secrets, discarding work, skipping git hooks and publishing");
+    return { status: r.status, text: r.message };
+  }));
+
   // Claude Code reads .claude/settings.json only from the folder it starts in: a subfolder session needs its own copy.
   if (root && real(cwd) !== real(root)) {
     const sub = basename(cwd);
+    track(await step(`Deny rules (${sub})`, async () => {
+      const r = setDenyRules(cwd, { root: project });
+      if (r.status === "fail") throw new Error(r.message);
+      if (r.status === "ok") env.configured.push(`added deny rules to ${sub}/.claude/settings.json`);
+      return { status: r.status, text: r.message };
+    }));
     track(await step(`Lemon orchestrator (${sub})`, async () => {
       const r = setLemonAgent(cwd);
       if (r.status === "fail") throw new Error(r.message);

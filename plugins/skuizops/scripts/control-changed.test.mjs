@@ -17,9 +17,13 @@ describe("verify --changed plan", () => {
   });
 
   it("syntax-checks a script and runs its sibling test", () => {
-    const plan = changedVerifyPlan(["plugins/skuizops/scripts/branch-guard.mjs"], (p) => p.endsWith("branch-guard.test.mjs"));
+    const plan = changedVerifyPlan(["plugins/skuizops/scripts/branch-guard.mjs"], (p) => p.includes("branch-guard"));
     assert.deepEqual(plan.map((s) => s.kind), ["syntax", "test"]);
     assert.deepEqual(plan[1].files, ["plugins/skuizops/scripts/branch-guard.test.mjs"]);
+  });
+
+  it("skips the syntax check of a deleted script", () => {
+    assert.deepEqual(changedVerifyPlan(["plugins/skuizops/scripts/gone.mjs", "plugins/skuizops/scripts/gone.test.mjs"], () => false), []);
   });
 
   it("runs the agent tests when an agent or skill changes, and ignores a readme", () => {

@@ -5,10 +5,11 @@
 //   a trailing `codex` argument (host) skips the Claude-only checks: plugin installed/enabled, default agent
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DENY, missingDeny } from "./deny-rules.mjs";
 import { sources } from "./install-hooks.mjs";
 import { isNewer } from "./update-check.mjs";
 import { inScope, isMain, isTrusted, mainWorktree, projectDir, real, sessionDir } from "./scope.mjs";
@@ -67,6 +68,37 @@ function agentRow({ settings, problem }, pluginRoot, session) {
   return ok("default agent", agent);
 }
 
+function denyRow({ settings, problem }, session) {
+  if (problem) return fail("deny rules", `.claude/settings.json is ${problem}: fix it, then run ${INSTALL}`);
+  const missing = missingDeny(settings);
+  if (!missing.length) return ok("deny rules", `${DENY.length} rules`);
+  return fail("deny rules", `${missing.length} of ${DENY.length} missing from ${session ? `${session}/` : ""}.claude/settings.json: run ${INSTALL}${session ? ` from ${session}` : ""}`);
+}
+
+// Auto mode reads its lists from the user's settings only. A list without "$defaults" replaces the built-in entries.
+function autoModeRow(home) {
+  const lists = readJson(join(home, ".claude", "settings.json"))?.autoMode ?? {};
+  const bare = ["environment", "allow", "soft_deny", "hard_deny"].filter((k) => Array.isArray(lists[k]) && !lists[k].includes("$defaults"));
+  if (!bare.length) return ok("auto mode defaults");
+  return fail("auto mode defaults", `autoMode.${bare.join(", autoMode.")} in ~/.claude/settings.json has no "$defaults", so it replaces the built-in entries: add "$defaults" to it`);
+}
+
+// The sandbox stops what a command it runs can reach (files outside the project, other hosts), which deny rules cannot.
+function sandboxRow(home, settings) {
+  const on = [readJson(join(home, ".claude", "settings.json")), settings].some((s) => s?.sandbox?.enabled === true);
+  return info("sandbox", on ? "on" : "off: turn it on in ~/.claude/settings.json (README, Sandbox)");
+}
+
+// CI runs the same verify on every PR, whatever the session did; /skuizops:publish makes it a required check.
+function ciRow(project) {
+  const dir = join(project, ".github", "workflows");
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && /control\.mjs verify|npm run verify/.test(readFileSync(join(dir, f), "utf8")));
+  } catch {}
+  return files.length ? ok("CI verify", `.github/workflows/${files[0]}`) : info("CI verify", "no workflow runs verify on pull requests: the create-verification-skill skill adds one");
+}
+
 // Problems of the git hooks and of the guard copies, compared by content with what the plugin installs now.
 function hookProblems(project, pluginVersion) {
   const hooks = [];
@@ -123,7 +155,7 @@ export function check({ project, session = project, home = homedir(), env = proc
   const installed = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins;
   const old = oldNames(project, home, config, installed);
   const where = real(project) === real(session) ? undefined : session;
-  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version), agentRow(config, pluginRoot, where)];
+  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), sandboxRow(home, config.settings)];
   return [
     ...rootRow(project, session),
     ...claudeOnly,
@@ -133,6 +165,7 @@ export function check({ project, session = project, home = homedir(), env = proc
     newer ? fail("project guards", update) : guards.length ? fail("project guards", `${HOOKS} (${guards.join("; ")})`) : ok("project guards"),
     isTrusted(project, { ...env, HOME: home }) ? ok("trusted project") : fail("trusted project", "/skuizops:trust"),
     old.length ? fail("old-name leftovers", old.join("; ")) : ok("old-name leftovers"),
+    ciRow(project),
     info("effective language", env.SKUIZOPS_LANG || "es (default)"),
     existsSync(join(project, ".claude", "verification"))
       ? info("verification map", ".claude/verification exists")

@@ -1,5 +1,5 @@
 // Make the current GitHub repo public with only collaborators able to push or open pull requests. Run by the human only,
-// through the /skuizops:publish command (which the model cannot invoke); the Bash guard blocks agents from running this script.
+// through the /skuizops:publish command (which the model cannot invoke); human-only-guard.mjs blocks agents from running this script.
 //   node publish.mjs [owner/repo]   dry run without the argument; applies when it equals the repo's nameWithOwner
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -18,19 +18,30 @@ export const realExec = (cmd, args, { input, cwd } = {}) => {
   return p;
 };
 
-export const rulesetBody = () => ({
+// The workflow the create-verification-skill skill installs: its `verify` job runs the project's verify on every PR.
+export const VERIFY_WORKFLOW = ".github/workflows/verify.yml";
+// GitHub Actions' app id: pinning the check to it stops anyone with write access from posting a green `verify` status.
+const GITHUB_ACTIONS = 15368;
+
+export const rulesetBody = ({ requireVerify = false } = {}) => ({
   name: RULESET,
   target: "branch",
   enforcement: "active",
   conditions: { ref_name: { include: ["~DEFAULT_BRANCH", ...PROTECTED.flatMap((b) => [`refs/heads/${b}`, `refs/heads/${b}/**`])], exclude: [] } },
-  // GitHub rejects (422) a pull_request rule missing any of these five parameters.
+  // GitHub rejects (422) a pull_request rule missing any of these five parameters. Zero approvals: a solo maintainer
+  // cannot approve their own PR. Review threads must be resolved, so a reviewer's finding is fixed or answered first.
   rules: [
     { type: "deletion" },
     { type: "non_fast_forward" },
     {
       type: "pull_request",
-      parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false },
+      parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: true, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: true },
     },
+    // A red verify cannot merge, whoever merges: the agent asked to, or the human. Strict: tested against the current base.
+    // Not on create: the workflow runs on pull requests, so a new release/* branch's commit has no verify run of its own.
+    ...(requireVerify
+      ? [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, do_not_enforce_on_create: true, required_status_checks: [{ context: "verify", integration_id: GITHUB_ACTIONS }] } }]
+      : []),
   ],
 });
 
@@ -47,12 +58,16 @@ export async function publish({ confirm = "", exec = realExec, cwd = process.cwd
   if (secrets.length) throw new Error(`Tracked files look like secrets; nothing was changed. Remove them from git (and rotate them) first:\n${secrets.join("\n")}`);
 
   const branches = ["the default branch", ...PROTECTED].join(", ");
+  const requireVerify = tracked.includes(VERIFY_WORKFLOW);
+  const checks = requireVerify
+    ? "the verify check must pass on an up-to-date branch"
+    : `no required check: commit ${VERIFY_WORKFLOW} (the create-verification-skill skill writes it) and run this again`;
   if (confirm.trim() !== repo) {
     return [
       `Plan for ${repo} (currently ${info.visibility}); nothing changed:`,
       "1. Only collaborators can open pull requests (pull_request_creation_policy=collaborators_only)",
       "2. The repo becomes public",
-      `3. Ruleset "${RULESET}": no deletion, no force push, changes only through pull requests (0 approvals) on: ${branches}`,
+      `3. Ruleset "${RULESET}": no deletion, no force push, changes only through pull requests (0 approvals, review threads resolved), ${checks}, on: ${branches}`,
       `To apply, run: /skuizops:publish ${repo}`,
     ].join("\n");
   }
@@ -72,7 +87,7 @@ export async function publish({ confirm = "", exec = realExec, cwd = process.cwd
   await step(`Ruleset "${RULESET}"`, async () => {
     const existing = JSON.parse((await exec("gh", ["api", `repos/${repo}/rulesets`], { cwd })).stdout || "[]").find((r) => r.name === RULESET);
     const [method, path] = existing ? ["PUT", `repos/${repo}/rulesets/${existing.id}`] : ["POST", `repos/${repo}/rulesets`];
-    await exec("gh", ["api", "-X", method, path, "--input", "-"], { cwd, input: JSON.stringify(rulesetBody()) });
+    await exec("gh", ["api", "-X", method, path, "--input", "-"], { cwd, input: JSON.stringify(rulesetBody({ requireVerify })) });
   });
   return [...done.map((d) => `ok: ${d}`), "Anyone can still fork a public repo; only collaborators can push or open pull requests here."].join("\n");
 }

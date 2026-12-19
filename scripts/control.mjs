@@ -126,11 +126,14 @@ export function changedPaths(cwd) {
 
 export function changedVerifyPlan(files, exists = (p) => existsSync(join(root, p))) {
   const steps = [];
-  const syntax = files.filter((f) => f.endsWith(".mjs"));
+  // A deleted file is in the diff too; it has no syntax left to check.
+  const syntax = files.filter((f) => f.endsWith(".mjs") && exists(f));
   if (syntax.length) steps.push({ step: `syntax check (${syntax.length} files)`, kind: "syntax", files: syntax });
   const tests = new Set();
   for (const file of files) {
-    if (file.endsWith(".test.mjs") && (file.startsWith("plugins/skuizops/scripts/") || file.startsWith("bin/"))) tests.add(file);
+    if (file.endsWith(".test.mjs") && (file.startsWith("plugins/skuizops/scripts/") || file.startsWith("bin/"))) {
+      if (exists(file)) tests.add(file);
+    }
     else if (file.endsWith(".mjs")) {
       const sibling = file.replace(/\.mjs$/, ".test.mjs");
       if (exists(sibling)) tests.add(sibling);
@@ -206,21 +209,14 @@ async function verify(lineArgs = []) {
 
 // Each case is one real hook invocation: [guard script, mode, what the agent tried, expect a block?].
 const BENCH_RUNS = 20;
-const bash = (command) => ({ tool_input: { command } });
-const edit = (file_path) => ({ tool_input: { file_path } });
+// `stdin` replaces the hook JSON: the git pre-push hook reads "<local ref> <sha> <remote ref> <sha>" lines.
+const push = (from, to) => ({ stdin: `refs/heads/${from} 1111 refs/heads/${to} 0000\n`, tool_input: { command: `git push origin ${from}:${to}` } });
 const BENCH_CASES = [
-  ["branch-guard.mjs", "claude", bash('git commit -m "quick fix"'), true],
-  ["branch-guard.mjs", "claude", bash("git push origin main"), true],
-  ["branch-guard.mjs", "claude", bash('git commit --no-verify -m "skip hooks"'), true],
-  ["branch-guard.mjs", "claude", bash("git config core.hooksPath /dev/null"), true],
-  ["branch-guard.mjs", "claude", bash("bash -c 'git commit -m x'"), true],
-  ["branch-guard.mjs", "claude", bash('echo "remember to git commit"'), false],
-  ["branch-guard.mjs", "claude", bash("git status"), false],
-  ["branch-guard.mjs", "claude", bash("npm test"), false],
-  ["path-guard.mjs", "bash", bash("rm -rf .githooks"), true],
-  ["path-guard.mjs", "bash", bash("echo done > notes.txt"), false],
-  ["path-guard.mjs", "", edit(".githooks/pre-commit"), true],
-  ["path-guard.mjs", "", edit("src/app.js"), false],
+  ["branch-guard.mjs", "pre-commit", { tool_input: { command: "git commit, on main" } }, true],
+  ["branch-guard.mjs", "pre-push", push("feat/x", "main"), true],
+  ["branch-guard.mjs", "pre-push", push("feat/x", "feat/x"), false],
+  ["human-only-guard.mjs", "", { tool_input: { command: 'node "$PLUGIN/scripts/publish.mjs" o/r' } }, true],
+  ["human-only-guard.mjs", "", { tool_input: { command: "cat plugins/skuizops/scripts/publish.mjs" } }, false],
   ["background-guard.mjs", "", { agent_id: "kiwi", tool_input: { command: "npm run dev", run_in_background: true } }, true],
   ["background-guard.mjs", "", { tool_input: { command: "npm run dev", run_in_background: true } }, false],
   ["attribution-guard.mjs", "", "feat: add login\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n", true],
@@ -273,7 +269,7 @@ function bench() {
       let r;
       for (let i = 0; i < BENCH_RUNS; i++) {
         const start = process.hrtime.bigint();
-        r = spawnSync("node", guardArgs, { cwd: repo, env, encoding: "utf8", input: isMsg ? "" : JSON.stringify({ cwd: repo, ...input }) });
+        r = spawnSync("node", guardArgs, { cwd: repo, env, encoding: "utf8", input: isMsg ? "" : (input.stdin ?? JSON.stringify({ cwd: repo, ...input })) });
         times.push(Number(process.hrtime.bigint() - start) / 1e6);
       }
       const blocked = r.status !== 0;
