@@ -77,6 +77,7 @@ export const ES = {
   updated: "actualizado",
   "v{0}, for this project": "v{0}, para este proyecto",
   "already v{0}": "ya estaba en v{0}",
+  "v{0}, it was off and now is on": "v{0}, estaba apagado y ya quedó activo",
   "{0} is not listed for {1} after the install": "{0} no aparece en {1} después de instalarlo",
   "still v{0}, v{1} is out": "sigue en v{0} y ya salió la v{1}",
   "still v{0}, v{1} is out: the marketplace is the folder {2}. Update that folder, or run this in a terminal and accept GitHub": "sigue en v{0} y ya salió la v{1}: el marketplace es la carpeta {2}. Actualiza esa carpeta, o ejecuta esto en una terminal y acepta GitHub",

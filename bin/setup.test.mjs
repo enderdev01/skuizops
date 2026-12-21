@@ -538,6 +538,13 @@ describe("install", () => {
       if (text === "claude plugin marketplace list --json") return { stdout: JSON.stringify([source]) };
       calls.push(text);
       if (text.startsWith("claude plugin marketplace add")) source = { name: "juicebar", source: "github" };
+      if (text.startsWith("claude plugin enable skuizops")) {
+        const file = join(opts.cwd, ".claude", "settings.json");
+        const settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+        if (settings.enabledPlugins?.["skuizops@juicebar"]) throw new Error("already enabled at project scope");
+        mkdirSync(join(opts.cwd, ".claude"), { recursive: true });
+        writeFileSync(file, JSON.stringify({ ...settings, enabledPlugins: { ...settings.enabledPlugins, "skuizops@juicebar": true } }));
+      }
       if (/^claude plugin (update|install) skuizops/.test(text) && source.source === "github") installed = VERSION;
       return { stdout: "" };
     };
@@ -680,6 +687,18 @@ describe("install", () => {
     } finally {
       setLang("en");
     }
+  });
+
+  it("turns the plugin on when it is installed and the project's settings lost it, and commits that", async () => {
+    const f = machine({ interactive: true });
+    const git = onDevelop(f, { [settingsFile]: '{"agent":"skuizops:lemon"}' });
+    const { text } = await go(f);
+    assert.equal(JSON.parse(git("show", `HEAD:${settingsFile}`)).enabledPlugins["skuizops@juicebar"], true);
+    assert.match(text, /it was off and now is on/);
+    const calls = f.calls.length;
+    const again = await go(f);
+    assert.equal(again.code, 0, again.text);
+    assert.ok(!f.calls.slice(calls).some((c) => c.startsWith("claude plugin enable")), "Claude Code fails when it is already on");
   });
 
   const PONYTAIL_ON = { enabledPlugins: { "skuizops@juicebar": true, "ponytail@ponytail": true } };

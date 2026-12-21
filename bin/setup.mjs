@@ -568,6 +568,9 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   track(await step("Plugin", async () => {
     const before = await claudeJson(exec, "plugin", "list", "--json");
     for (const dir of dirs) await exec("claude", ["plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project"], { cwd: dir });
+    // An update never turns the plugin on, and Claude keeps it listed when the project's settings lose the key. Enabling it twice fails.
+    const off = dirs.filter((dir) => readJson(join(dir, ".claude", "settings.json"))?.enabledPlugins?.[PLUGIN] !== true);
+    for (const dir of off) await exec("claude", ["plugin", "enable", PLUGIN, "--scope", "project"], { cwd: dir });
     const after = await claudeJson(exec, "plugin", "list", "--json");
     version = pluginVersion(after, project);
     if (!version) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
@@ -575,6 +578,7 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
     const details = hasUserPlugin(after) ? [`also installed for your user, so it runs in every folder. To keep it to its projects, re-run this setup in each of them, then: claude plugin uninstall ${PLUGIN} --scope user`] : [];
     if (!state.installed) return { status: "ok", text: `v${version}, for this project`, details };
     if (state.installed !== version) return { status: "ok", text: `v${state.installed} → v${version}`, details };
+    if (off.length) return { status: "ok", text: `v${version}, it was off and now is on`, details };
     return { status: "skip", text: `already v${version}`, details };
   }));
 
