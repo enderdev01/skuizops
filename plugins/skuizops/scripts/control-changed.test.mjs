@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { changedPaths, changedVerifyPlan, parseVerifyArgs } from "../../../scripts/control.mjs";
+import { dirname, join } from "node:path";
+import { changedPaths, changedVerifyPlan, parseVerifyArgs, versionProblem } from "../../../scripts/control.mjs";
 import { markerPath, recordState, treeState } from "./verify-gate.mjs";
 
 const repo = new URL("../../../", import.meta.url);
@@ -49,6 +49,64 @@ describe("verify --changed plan", () => {
     git("commit", "-q", "--allow-empty", "-m", "init");
     writeFileSync(join(dir, "README.md"), "x");
     assert.deepEqual(changedPaths(dir), ["README.md"]);
+  });
+});
+
+describe("version", () => {
+  const project = () => {
+    const dir = mkdtempSync(join(tmpdir(), "version-"));
+    const git = (...args) => spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd: dir });
+    const write = (file, text) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    const version = (v) => write("plugins/skuizops/.claude-plugin/plugin.json", JSON.stringify({ version: v }));
+    const commit = () => (git("add", "."), git("commit", "-q", "-m", "x"));
+    git("init", "-q");
+    version("1.6.2");
+    write("bin/setup.mjs", "a");
+    commit();
+    git("update-ref", "refs/remotes/origin/develop", "HEAD");
+    return { dir, git, write, version, commit };
+  };
+
+  it("asks for a higher version when what users install changed, committed or not", () => {
+    for (const file of ["bin/setup.mjs", "plugins/skuizops/agents/lemon.md", "package.json"]) {
+      const p = project();
+      p.write(file, "b");
+      assert.match(versionProblem(p.dir), new RegExp(`^${file} changed and the version is 1\\.6\\.2, not higher`));
+      p.commit();
+      assert.match(versionProblem(p.dir), /not higher than 1\.6\.2 of origin\/develop/);
+      p.version("1.6.1");
+      assert.ok(versionProblem(p.dir), "a lower version is no bump");
+      p.version("1.6.3");
+      assert.equal(versionProblem(p.dir), null);
+    }
+  });
+  it("asks for nothing when users get the same", () => {
+    const p = project();
+    for (const file of ["README.md", "scripts/control.mjs", "bin/setup.test.mjs", "plugins/skuizops/README.md", ".github/workflows/verify.yml"]) p.write(file, "b");
+    assert.equal(versionProblem(p.dir), null);
+    p.commit();
+    assert.equal(versionProblem(p.dir), null);
+  });
+  it("asks again when develop took that version meanwhile", () => {
+    const p = project();
+    p.git("switch", "-q", "-c", "feat/x");
+    p.write("bin/setup.mjs", "mine");
+    p.version("1.6.3");
+    p.commit();
+    p.git("switch", "-q", "--detach", "origin/develop");
+    p.version("1.6.3");
+    p.commit();
+    p.git("update-ref", "refs/remotes/origin/develop", "HEAD");
+    p.git("switch", "-q", "feat/x");
+    assert.match(versionProblem(p.dir), /not higher than 1\.6\.3/);
+  });
+  it("without the ref: an error in CI, nothing in a local clone", () => {
+    const { dir } = project();
+    assert.match(versionProblem(dir, "v9", { required: true }), /cannot read v9/);
+    assert.equal(versionProblem(dir, "v9", { required: false }), null);
   });
 });
 

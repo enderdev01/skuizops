@@ -296,3 +296,5 @@ node scripts/control.mjs verify
 ```
 
 Commits go only on `feat/`, `fix/` or `hotfix/` branches. Changes reach protected branches through a pull request.
+
+A pull request that changes what users install (`bin/`, `plugins/skuizops/` or `package.json`) also raises the plugin version: `verify` fails otherwise. When it is merged to `develop`, the `release` workflow publishes that version by itself, with the pull request's text as its notes.
