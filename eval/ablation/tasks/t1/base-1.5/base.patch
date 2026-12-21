@@ -1,0 +1,153 @@
+diff --git a/plugins/skuizops/scripts/check.mjs b/plugins/skuizops/scripts/check.mjs
+index 933a445..c11df20 100644
+--- a/plugins/skuizops/scripts/check.mjs
++++ b/plugins/skuizops/scripts/check.mjs
+@@ -11,7 +11,6 @@ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { DENY, missingDeny } from "./deny-rules.mjs";
+ import { sources } from "./install-hooks.mjs";
+-import { isNewer } from "./update-check.mjs";
+ import { inScope, isMain, isTrusted, mainWorktree, projectDir, real, sessionDir } from "./scope.mjs";
+ 
+ const ID = "skuizops@juicebar";
+@@ -100,7 +99,7 @@ function ciRow(project) {
+ }
+ 
+ // Problems of the git hooks and of the guard copies, compared by content with what the plugin installs now.
+-function hookProblems(project, pluginVersion) {
++function hookProblems(project) {
+   const hooks = [];
+   const guards = [];
+   const path = spawnSync("git", ["-C", project, "config", "--local", "--get", "core.hooksPath"], { encoding: "utf8" });
+@@ -108,8 +107,6 @@ function hookProblems(project, pluginVersion) {
+   // The manifest is untracked: a linked worktree reads the one of its main worktree.
+   const manifest = readJson(join(project, ".githooks", ".skuizops.json")) ?? readJson(join(mainWorktree(project) ?? project, ".githooks", ".skuizops.json"));
+   if (!manifest?.files) return { hooks: [...hooks, "no .githooks/.skuizops.json manifest"], guards: ["no manifest"] };
+-  // The plugin's copies are older than what is installed: comparing against them would call newer files outdated.
+-  if (isNewer(manifest.version, pluginVersion)) return { hooks, guards: [], installedBy: manifest.version, newer: true };
+   for (const { from, rel, mode } of sources()) {
+     const file = join(project, rel);
+     const isGuard = rel.startsWith("scripts/guard/");
+@@ -150,8 +147,7 @@ const rootRow = (project, session) =>
+ export function check({ project, session = project, home = homedir(), env = process.env, pluginRoot = fileURLToPath(new URL("..", import.meta.url)), host = "claude" }) {
+   const { version } = readJson(join(pluginRoot, ".claude-plugin", "plugin.json")) ?? {};
+   const config = projectSettings(session);
+-  const { hooks, guards, installedBy, newer } = hookProblems(project, version);
+-  const update = `installed by v${installedBy}, newer than the plugin v${version}: update the plugin with claude plugin marketplace update juicebar, then claude plugin update skuizops@juicebar`;
++  const { hooks, guards, installedBy } = hookProblems(project);
+   const installed = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins;
+   const old = oldNames(project, home, config, installed);
+   const where = real(project) === real(session) ? undefined : session;
+@@ -159,10 +155,8 @@ export function check({ project, session = project, home = homedir(), env = proc
+   return [
+     ...rootRow(project, session),
+     ...claudeOnly,
+-    newer
+-      ? fail("git hooks", `${update}${hooks.length ? ` (${hooks.join("; ")})` : ""}`)
+-      : hooks.length ? fail("git hooks", `${HOOKS} (${hooks.join("; ")})`) : ok("git hooks", installedBy === version ? undefined : `installed by v${installedBy}, identical to v${version}`),
+-    newer ? fail("project guards", update) : guards.length ? fail("project guards", `${HOOKS} (${guards.join("; ")})`) : ok("project guards"),
++    hooks.length ? fail("git hooks", `${HOOKS} (${hooks.join("; ")})`) : ok("git hooks", installedBy === version ? undefined : `installed by v${installedBy}, identical to v${version}`),
++    guards.length ? fail("project guards", `${HOOKS} (${guards.join("; ")})`) : ok("project guards"),
+     isTrusted(project, { ...env, HOME: home }) ? ok("trusted project") : fail("trusted project", "/skuizops:trust"),
+     old.length ? fail("old-name leftovers", old.join("; ")) : ok("old-name leftovers"),
+     ciRow(project),
+diff --git a/plugins/skuizops/scripts/check.test.mjs b/plugins/skuizops/scripts/check.test.mjs
+index de9eedd..d7c20a8 100644
+--- a/plugins/skuizops/scripts/check.test.mjs
++++ b/plugins/skuizops/scripts/check.test.mjs
+@@ -168,27 +168,6 @@ describe("check", () => {
+     assert.match(r.text, /\/skuizops:install-hooks .*pre-commit is outdated/);
+   });
+ 
+-  it("tells to update the plugin, not to reinstall hooks, when the manifest is newer than the plugin", () => {
+-    const s = sandbox();
+-    const manifest = join(s.project, ".githooks", ".skuizops.json");
+-    const content = "#!/bin/sh\n# newer\n";
+-    writeFileSync(join(s.project, ".githooks", "pre-commit"), content);
+-    writeFileSync(join(s.project, "scripts", "guard", "branch-guard.mjs"), content);
+-    const m = JSON.parse(readFileSync(manifest, "utf8"));
+-    m.version = "999.0.0";
+-    m.files[".githooks/pre-commit"] = createHash("sha256").update(content).digest("hex");
+-    m.files["scripts/guard/branch-guard.mjs"] = createHash("sha256").update(content).digest("hex");
+-    writeFileSync(manifest, JSON.stringify(m));
+-    for (const name of ["git hooks", "project guards"]) {
+-      const r = s.row(name);
+-      assert.equal(r.status, "fail", name);
+-      assert.match(r.text, /claude plugin update skuizops@juicebar/);
+-      assert.match(r.text, /v999\.0\.0/);
+-      assert.doesNotMatch(r.text, /install-hooks/);
+-      assert.doesNotMatch(r.text, /outdated/);
+-    }
+-  });
+-
+   it("accepts identical hooks installed by another plugin version, and shows one plugin version", () => {
+     const s = sandbox();
+     const manifest = join(s.project, ".githooks", ".skuizops.json");
+diff --git a/plugins/skuizops/scripts/install-hooks.mjs b/plugins/skuizops/scripts/install-hooks.mjs
+index 7a64d6c..0d0ae4b 100644
+--- a/plugins/skuizops/scripts/install-hooks.mjs
++++ b/plugins/skuizops/scripts/install-hooks.mjs
+@@ -7,7 +7,6 @@ import { execFileSync } from "node:child_process";
+ import { dirname, join, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isMain } from "./scope.mjs";
+-import { isNewer } from "./update-check.mjs";
+ 
+ const here = dirname(fileURLToPath(import.meta.url));
+ const templates = join(here, "..", "templates", "githooks");
+@@ -40,17 +39,9 @@ export function installHooks(dir, env = process.env) {
+   mkdirSync(guard, { recursive: true });
+   const manifestFile = join(hooks, ".skuizops.json");
+   let old = {};
+-  let installedBy;
+   try {
+-    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+-    old = manifest.files ?? {};
+-    installedBy = manifest.version;
++    old = JSON.parse(readFileSync(manifestFile, "utf8")).files ?? {};
+   } catch {}
+-  const { version } = JSON.parse(readFileSync(join(here, "..", ".claude-plugin", "plugin.json"), "utf8"));
+-  // Never overwrite newer guards with this older plugin's copies.
+-  if (isNewer(installedBy, version)) {
+-    throw new Error(`hooks in ${root} were installed by skuizops v${installedBy}, newer than this plugin (v${version}). Update the plugin instead: claude plugin marketplace update juicebar, then claude plugin update skuizops@juicebar, and restart the session.`);
+-  }
+   const files = {};
+   const when = stamp();
+   const put = (from, to, mode) => {
+@@ -87,6 +78,7 @@ export function installHooks(dir, env = process.env) {
+   git(root, "config", "core.hooksPath", ".githooks");
+   if (previous && previous !== ".githooks") actions.push(`Replaced the previous hooks path "${previous}"`);
+   actions.push("Pointed git at .githooks");
++  const { version } = JSON.parse(readFileSync(join(here, "..", ".claude-plugin", "plugin.json"), "utf8"));
+   writeFileSync(manifestFile, `${JSON.stringify({ version, files }, null, 2)}\n`);
+   return { root, actions, backups };
+ }
+diff --git a/plugins/skuizops/scripts/install-hooks.test.mjs b/plugins/skuizops/scripts/install-hooks.test.mjs
+index 08c9090..f330f42 100644
+--- a/plugins/skuizops/scripts/install-hooks.test.mjs
++++ b/plugins/skuizops/scripts/install-hooks.test.mjs
+@@ -83,24 +83,6 @@ describe("installHooks", () => {
+     assert.equal(readFileSync(join(dir, ".githooks", "pre-commit"), "utf8"), readFileSync(join(templates, "pre-commit"), "utf8"));
+   });
+ 
+-  it("refuses to downgrade hooks installed by a newer plugin, writing nothing", () => {
+-    const dir = repo();
+-    installHooks(dir);
+-    const guardFile = join(dir, "scripts", "guard", "branch-guard.mjs");
+-    const manifestFile = join(dir, ".githooks", ".skuizops.json");
+-    writeFileSync(guardFile, "newer guard");
+-    const m = manifest(dir);
+-    m.version = "999.0.0";
+-    m.files["scripts/guard/branch-guard.mjs"] = createHash("sha256").update("newer guard").digest("hex");
+-    writeFileSync(manifestFile, JSON.stringify(m));
+-    const before = readFileSync(manifestFile, "utf8");
+-    assert.throws(() => installHooks(dir), /newer/);
+-    assert.equal(readFileSync(guardFile, "utf8"), "newer guard");
+-    assert.equal(readFileSync(manifestFile, "utf8"), before);
+-    assert.deepEqual(backupsOf(dir), []);
+-    assert.deepEqual(readdirSync(join(dir, "scripts", "guard")).filter((f) => f.includes(".local-")), []);
+-  });
+-
+   it("reports a previous, different hooks path", () => {
+     const dir = repo();
+     execFileSync("git", ["-C", dir, "config", "core.hooksPath", ".husky"]);
