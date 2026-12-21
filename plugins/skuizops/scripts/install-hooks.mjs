@@ -93,20 +93,32 @@ export function installHooks(dir, env = process.env) {
 
 const quote = (s) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 
-// One-line command to commit the setup paths (relative to root) that git shows as untracked or modified, ready to paste
-// in `cwd`; "" when none, or not a git repo. The user's edits the installer backed up (*.local-*) stay out of the commit.
-export function commitHint(root, paths, cwd = process.cwd()) {
+export const SETUP_COMMIT = "chore: add skuizops setup";
+
+// The setup paths (relative to root) that git shows as untracked or modified: { specs, current, branch }, null when none.
+// `branch` is the work branch to create for them, "" when the current one already is a work branch. Throws outside a git
+// repo. The user's edits the installer backed up (*.local-*) stay out.
+export function pendingSetup(root, paths) {
   const noBackups = ":!*.local-*";
+  const status = (...specs) => git(root, "status", "--porcelain", "-uall", "--", ...specs);
+  const changed = paths.filter((p) => status(p, noBackups));
+  if (!changed.length) return null;
+  const specs = status(...changed) === status(...changed, noBackups) ? changed : [...changed, noBackups];
+  const current = git(root, "branch", "--show-current");
+  const name = "feat/skuizops-setup";
+  const free = git(root, "branch", "--list", name) ? `${name}-${stamp()}` : name;
+  return { specs, current, branch: /^(feat|fix|hotfix)\//.test(current) ? "" : free };
+}
+
+// One-line command to commit those paths, ready to paste in `cwd`; "" when none, or not a git repo.
+export function commitHint(root, paths, cwd = process.cwd()) {
   try {
-    const status = (...specs) => git(root, "status", "--porcelain", "-uall", "--", ...specs);
-    const changed = paths.filter((p) => status(p, noBackups));
-    if (!changed.length) return "";
-    const specs = status(...changed) === status(...changed, noBackups) ? changed : [...changed, noBackups];
-    const name = "feat/skuizops-setup";
-    const branch = git(root, "branch", "--list", name) ? `${name}-${stamp()}` : name;
-    const start = /^(feat|fix|hotfix)\//.test(git(root, "branch", "--show-current")) ? "" : `git switch -c ${branch} && `;
+    const pending = pendingSetup(root, paths);
+    if (!pending) return "";
+    const { specs, branch } = pending;
+    const start = branch ? `git switch -c ${branch} && ` : "";
     const cd = real(cwd) === real(root) ? "" : `cd ${quote(root)} && `;
-    return `Commit the setup on a work branch: ${cd}${start}git add ${specs.map(quote).join(" ")} && git commit -m "chore: add skuizops setup"`;
+    return `Commit the setup on a work branch: ${cd}${start}git add ${specs.map(quote).join(" ")} && git commit -m "${SETUP_COMMIT}"`;
   } catch {
     return "";
   }

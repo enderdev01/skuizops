@@ -93,6 +93,19 @@ function sandboxRow(home, settings) {
   return info("sandbox", on ? "on" : "off: turn it on in ~/.claude/settings.json (README, Sandbox)");
 }
 
+// Claude Code bug (anthropics/claude-code#113630, seen on 2.1.353): "env" in the project's settings, a default agent and a
+// plugin that ships hooks modules, all three, leave the screen blank for 30 s on every start. A row only when it happens.
+// shortcut: knows ponytail only, the one the setup offers; read the plugins' manifests if another one ships modules, and
+// delete this row when the bug is fixed.
+function startRow(home, session, { settings }) {
+  const user = readJson(join(home, ".claude", "settings.json"));
+  const local = readJson(join(session, ".claude", "settings.local.json"));
+  const first = (pick) => [local, settings, user].map(pick).find((v) => v !== undefined);
+  const file = settings?.env ? "settings.json" : local?.env ? "settings.local.json" : null;
+  if (!file || !first((s) => s?.agent) || !first((s) => s?.enabledPlugins?.["ponytail@ponytail"])) return [];
+  return [fail("start time", `Claude starts with a blank screen for 30 s, a Claude Code bug when a project sets "env" and ponytail is on: move "env" from .claude/${file} to ~/.claude/settings.json`)];
+}
+
 // CI runs the same verify on every PR, whatever the session did; /skuizops:publish makes it a required check.
 function ciRow(project) {
   const dir = join(project, ".github", "workflows");
@@ -161,7 +174,7 @@ export function check({ project, session = project, home = homedir(), env = proc
   const installed = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins;
   const old = oldNames(project, home, config, installed);
   const where = real(project) === real(session) ? undefined : session;
-  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version, latest), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), sandboxRow(home, config.settings)];
+  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version, latest), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), ...startRow(home, session, config), sandboxRow(home, config.settings)];
   return [
     ...rootRow(project, session),
     ...claudeOnly,

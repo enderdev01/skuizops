@@ -142,6 +142,26 @@ describe("check", () => {
     assert.match(format(s.row("default agent")), /^FAIL default agent .*SKUIZOPS_DEFAULT_AGENT to "none"/);
   });
 
+  it("fails the start time only when env, an agent and ponytail meet, and names the file with env", () => {
+    const s = sandbox();
+    const settings = (file, extra) => writeFileSync(join(s.project, ".claude", file), JSON.stringify(extra));
+    const lemon = { agent: "skuizops:lemon", permissions: { deny: DENY } };
+    const ponytail = (on) => s.userSettings({ enabledPlugins: { "skuizops@juicebar": true, "ponytail@ponytail": on } });
+    ponytail(true);
+    assert.equal(s.row("start time"), undefined);
+    settings("settings.json", { ...lemon, env: { A: "1" } });
+    assert.equal(s.row("start time").status, "fail");
+    assert.match(s.row("start time").text, /from \.claude\/settings\.json to/);
+    ponytail(false);
+    assert.equal(s.row("start time"), undefined);
+    ponytail(true);
+    settings("settings.json", { permissions: { deny: DENY }, env: { A: "1" } });
+    assert.equal(s.row("start time"), undefined);
+    settings("settings.json", lemon);
+    settings("settings.local.json", { env: { A: "1" } });
+    assert.match(s.row("start time").text, /from \.claude\/settings\.local\.json to/);
+  });
+
   it("only informs about the user's own agent", () => {
     const s = sandbox();
     s.setAgent("mine");
