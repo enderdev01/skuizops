@@ -1,27 +1,43 @@
 #!/usr/bin/env node
 // One-command setup for a human: npx github:enderdev01/skuizops
-// Installs or updates the marketplace and the plugin for this project (project scope), turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
+// In a terminal it opens a menu: install or update, check, protect the branches on GitHub, add skills, uninstall. The setup
+// itself installs the plugin for this project (project scope), turns on its auto-update, sets the git hooks, the trust entry
+// and the settings, then opens Claude Code. ui.mjs draws it, lang.mjs translates it.
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { setupCodex } from "./codex.mjs";
-import { check, format } from "../plugins/skuizops/scripts/check.mjs";
+import { setLang, tr } from "./lang.mjs";
+import { saveJson } from "./save-json.mjs";
+import { ask, busy, closePanel, dim, interactive, intro, isYes, MARK, menu, openPanel, out, paint, step } from "./ui.mjs";
+import { bareAutoMode, check } from "../plugins/skuizops/scripts/check.mjs";
 import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { commitHint, HOOK_PATHS, installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
+import { applyRuleset, realExec, rulesetState } from "../plugins/skuizops/scripts/publish.mjs";
 import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
+import { isNewer } from "../plugins/skuizops/scripts/update-check.mjs";
 
 const run = promisify(execFile);
 const MARKETPLACE = "juicebar";
 const PLUGIN = `skuizops@${MARKETPLACE}`;
 const REPO = "enderdev01/skuizops";
 
+// The version this package carries: npx brings the latest one, whatever Claude Code has installed.
+export const VERSION = JSON.parse(readFileSync(new URL("../plugins/skuizops/.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
+const readJson = (file) => {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+};
+
 // --- pure helpers (tested) ---
 
-export const encodeProjectDir = (dir) => dir.replace(/[^A-Za-z0-9]/g, "-");
 export const pickMarketplaceAction = (list) => (list.some((m) => m.name === MARKETPLACE) ? "update" : "add");
 // The plugin is installed per project: its hooks and guards must not run in every session of the user.
 // `claude plugin list --json` lists the project-scope installs of every project, so match the one of dir.
@@ -75,45 +91,78 @@ export function setDenyRules(dir, { root = dir, env = process.env } = {}) {
   return { status: "ok", message: `added ${next.added.length} rules` };
 }
 
+// The user's own settings: {} when there is no file, null when it is not a JSON object or a link to a file that is not
+// there (dotfiles on a disk that is not mounted): writing would replace the link.
+const userSettings = (home) => join(home, ".claude", "settings.json");
+const readUser = (home) => (existsSync(userSettings(home)) ? readJson(userSettings(home)) : lstatSync(userSettings(home), { throwIfNoEntry: false }) ? null : {});
+const BAD_USER = { status: "fail", message: "fix ~/.claude/settings.json (invalid JSON or a broken link) and re-run" };
+const saveUser = (home, settings) => saveJson(userSettings(home), settings);
+const withMarketplace = (settings, entry) => ({ ...settings, extraKnownMarketplaces: { ...settings.extraKnownMarketplaces, [MARKETPLACE]: entry } });
+
+// The human's language: the installer's, and the one the agents write to them in. Sessions get SKUIZOPS_LANG from the
+// user's settings. Null when never chosen.
+export const savedLang = (home, env = {}) => env.SKUIZOPS_LANG || readUser(home)?.env?.SKUIZOPS_LANG || null;
+export function saveLang(home, code) {
+  const settings = readUser(home);
+  // A file or an "env" that Claude Code itself would reject is the human's to fix: the choice lasts for this run only.
+  if (settings && typeof (settings.env ?? {}) === "object") saveUser(home, { ...settings, env: { ...settings.env, SKUIZOPS_LANG: code } });
+}
+
 // Turns on Claude Code's auto-update for this marketplace in the user's settings (what /plugin > Marketplaces
 // toggles), so new versions reach every session without re-running the setup. Never overrides an explicit false.
 export function setAutoUpdate(home) {
-  const file = join(home, ".claude", "settings.json");
-  const json = (path) => JSON.parse(readFileSync(path, "utf8"));
-  let settings = {};
-  if (existsSync(file)) {
-    try {
-      settings = json(file);
-    } catch {
-      settings = null;
-    }
-    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return { status: "fail", message: "fix ~/.claude/settings.json (invalid JSON) and re-run" };
-  }
+  const settings = readUser(home);
+  if (!settings) return BAD_USER;
   const entry = settings.extraKnownMarketplaces?.[MARKETPLACE];
   if (entry?.autoUpdate === true) return { status: "skip", message: "already on" };
   if (entry?.autoUpdate === false) return { status: "skip", message: "kept your setting (off)" };
-  let source = entry?.source;
-  try {
-    source ??= json(join(home, ".claude", "plugins", "known_marketplaces.json"))[MARKETPLACE].source;
-  } catch {}
+  const source = entry?.source ?? readJson(join(home, ".claude", "plugins", "known_marketplaces.json"))?.[MARKETPLACE]?.source;
   if (!source) return { status: "skip", message: "marketplace source unknown, turn it on in /plugin > Marketplaces" };
-  const next = { ...settings, extraKnownMarketplaces: { ...settings.extraKnownMarketplaces, [MARKETPLACE]: { ...entry, source, autoUpdate: true } } };
-  mkdirSync(join(home, ".claude"), { recursive: true });
-  // Write then rename: a crash mid-write must not truncate the user's settings.
-  writeFileSync(`${file}.skuizops-tmp`, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(`${file}.skuizops-tmp`, file);
+  saveUser(home, withMarketplace(settings, { ...entry, source, autoUpdate: true }));
   return { status: "ok", message: "on" };
 }
 
-const OUTPUT_STYLE = "brief";
-const readJson = (file) => {
+// A marketplace added from a folder: `marketplace update` only reads that folder again, so a stale one keeps every
+// project on its version, auto-update or not. Returns { path, version } when the folder is older than `latest`, else null.
+export function staleFolder(list, latest = VERSION) {
+  const entry = list.find((m) => m.name === MARKETPLACE);
+  if (entry?.source !== "directory") return null;
+  const version = readJson(join(entry.path, "plugins", "skuizops", ".claude-plugin", "plugin.json"))?.version ?? null;
+  return version && !isNewer(latest, version) ? null : { path: entry.path, version };
+}
+
+// Points the marketplace at GitHub. Claude Code refuses to add it while the user's settings name another source, so that
+// entry goes first and comes back if the add fails. The plugins installed from it stay, and update from GitHub from then on.
+export async function useGithub(home, exec) {
+  const existed = existsSync(userSettings(home));
+  const settings = readUser(home);
+  if (!settings) throw new Error(BAD_USER.message);
+  const before = settings.extraKnownMarketplaces?.[MARKETPLACE];
+  saveUser(home, withMarketplace(settings, { ...before, source: { source: "github", repo: REPO } }));
   try {
-    const value = JSON.parse(readFileSync(file, "utf8"));
-    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
+    await exec("claude", ["plugin", "marketplace", "add", REPO]);
+  } catch (error) {
+    const now = withMarketplace(readUser(home) ?? settings, before);
+    if (!before) delete now.extraKnownMarketplaces[MARKETPLACE];
+    if (!settings.extraKnownMarketplaces && !Object.keys(now.extraKnownMarketplaces).length) delete now.extraKnownMarketplaces;
+    if (existed || Object.keys(now).length) saveUser(home, now);
+    else rmSync(userSettings(home));
+    throw error;
   }
-};
+}
+
+// Auto mode: a list without "$defaults" replaces Claude Code's own entries, trusting the current repo among them. Adds it
+// first in each list that lacks it and keeps the user's entries. A list the user never set needs nothing.
+export function keepAutoModeDefaults(home) {
+  const settings = readUser(home);
+  if (!settings) return BAD_USER;
+  const bare = bareAutoMode(settings);
+  if (!bare.length) return { status: "skip", message: "nothing to add" };
+  saveUser(home, { ...settings, autoMode: { ...settings.autoMode, ...Object.fromEntries(bare.map((k) => [k, ["$defaults", ...settings.autoMode[k]]])) } });
+  return { status: "ok", message: `added "$defaults" to autoMode.${bare.join(", autoMode.")}` };
+}
+
+const OUTPUT_STYLE = "brief";
 
 // Copies the brief output style into <root>/.claude/output-styles and sets "outputStyle" in <root>/.claude/settings.json.
 // Changes nothing when the user, project or local settings already choose a style.
@@ -137,38 +186,53 @@ export function setOutputStyle(root, home = homedir(), source = new URL("../plug
 // --- recommended third-party skills ---
 // shortcut: installs the latest version, pin a ref when a release process exists
 const SKILLS = [
-  { name: "ponytail", license: "MIT", webOnly: false, plugin: "ponytail@ponytail", commands: [["claude", "plugin", "marketplace", "add", "DietrichGebert/ponytail"], ["claude", "plugin", "install", "ponytail@ponytail"]] },
-  { name: "engram", license: "MIT", webOnly: false, plugin: "engram@engram", commands: [["brew", "install", "gentleman-programming/tap/engram"], ["engram", "setup", "claude-code"]] },
-  { name: "unslop", license: "CC-BY-4.0", webOnly: true, dir: "unslop", commands: [["git", "clone", "--depth", "1", "https://github.com/heydamir/unslop"], ["copy", "skills/unslop", "~/.claude/skills/unslop"]] },
-  { name: "stageshow", license: "MIT", webOnly: true, dir: "stageshow", commands: [["npx", "skills", "add", "benjitaylor/skills", "--skill", "stageshow", "-g", "-a", "claude-code", "-y"]] },
+  { name: "ponytail", license: "MIT", webOnly: false, commands: [["claude", "plugin", "marketplace", "add", "DietrichGebert/ponytail"], ["claude", "plugin", "install", "ponytail@ponytail"]] },
+  { name: "engram", license: "MIT", webOnly: false, commands: [["brew", "install", "gentleman-programming/tap/engram"], ["engram", "setup", "claude-code"]] },
+  { name: "unslop", license: "CC-BY-4.0", webOnly: true, commands: [["git", "clone", "--depth", "1", "https://github.com/heydamir/unslop"], ["copy", "skills/unslop", "~/.claude/skills/unslop"]] },
+  { name: "stageshow", license: "MIT", webOnly: true, commands: [["npx", "skills", "add", "benjitaylor/skills", "--skill", "stageshow", "-g", "-a", "claude-code", "-y"]] },
 ];
 const ENGRAM_DOCS = "https://github.com/Gentleman-Programming/engram/blob/main/docs/INSTALLATION.md";
 
 export const recommendedSkills = (webUi) => SKILLS.filter((s) => webUi || !s.webOnly);
-export const isInstalled = (skill, { plugins = [], home, project }) =>
-  skill.plugin ? plugins.some((p) => p.id === skill.plugin) : [home, project].some((base) => existsSync(join(base, ".claude", "skills", skill.dir)));
 export const onPath = (cmd, path = process.env.PATH ?? "") => path.split(delimiter).some((d) => d && existsSync(join(d, cmd)));
 
-// exec(cmd, args) -> Promise, throws on failure. Never throws itself: returns one { name, status: "ok" | "skip" | "fail", text } per offered skill.
-export async function installRecommended({ webUi, home, project, exec, hasBrew = onPath("brew") }) {
-  let plugins = [];
-  try {
-    plugins = JSON.parse((await exec("claude", ["plugin", "list", "--json"])).stdout);
-  } catch {}
+// Installed in any of the ways Claude Code loads it, for the user or in this project (dirs: repo root and session folder):
+// a plugin from any marketplace, a skill folder, or an MCP server. plugins: `claude plugin list --json`, which also lists
+// the installs of other projects; those do not count here.
+export function isInstalled({ name }, { plugins = [], home, dirs = [] }) {
+  const isHere = (path) => dirs.some((d) => fold(path) === fold(d));
+  const user = readJson(join(home, ".claude.json"));
+  // `claude mcp add` writes to projects["<path>"] of ~/.claude.json unless it is given another scope.
+  const mcp = [user, ...Object.entries(user?.projects ?? {}).filter(([path]) => isHere(path)).map(([, p]) => p), ...dirs.map((d) => readJson(join(d, ".mcp.json")))];
+  return (
+    plugins.some((p) => p.id.split("@")[0] === name && (!p.projectPath || isHere(p.projectPath))) ||
+    [home, ...dirs].some((base) => existsSync(join(base, ".claude", "skills", name))) ||
+    mcp.some((m) => m?.mcpServers?.[name] !== undefined)
+  );
+}
+export const missingSkills = ({ webUi, ...where }) => recommendedSkills(webUi).filter((s) => !isInstalled(s, where));
+
+// Lists the missing skills with the command of each and asks ONE yes/no. Asks nothing when none is missing.
+export async function offerRecommended({ skills, isTTY, ask, say }) {
+  if (!skills.length || !isTTY) return false;
+  say("  Recommended skills you do not have (third party, installed for your user in ~/.claude, latest version of each):");
+  for (const s of skills) for (const c of s.commands) say(`    ${s.name} (${s.license}): ${c.join(" ")}`);
+  say(`  ${USAGE_NOTE}`);
+  return isYes(await ask(`  Install ${skills.map((s) => s.name).join(", ")}? [y/N] `));
+}
+
+// exec(cmd, args) -> Promise, throws on failure. Never throws itself: returns one { name, status: "ok" | "skip" | "fail", text } per skill.
+export async function installRecommended({ skills, home, exec, has = onPath }) {
   const results = [];
-  for (const skill of recommendedSkills(webUi)) {
+  for (const skill of skills) {
     const done = (status, text) => results.push({ name: skill.name, status, text });
-    if (isInstalled(skill, { plugins, home, project })) {
-      done("skip", "already installed");
-      continue;
-    }
-    if (skill.name === "engram" && !hasBrew) {
+    if (skill.name === "engram" && !has("engram") && !has("brew")) {
       done("skip", `brew not found, not installed. Run: brew install gentleman-programming/tap/engram && engram setup claude-code (other methods: ${ENGRAM_DOCS})`);
       continue;
     }
     try {
       if (skill.name === "unslop") await installUnslop(home, exec);
-      else for (const [cmd, ...args] of skill.commands) await exec(cmd, args);
+      else for (const [cmd, ...args] of skill.commands) if (cmd !== "brew" || !has("engram")) await exec(cmd, args);
       done("ok", "installed");
     } catch (error) {
       done("fail", firstErrorLine(error.stderr || error.message));
@@ -177,18 +241,8 @@ export async function installRecommended({ webUi, home, project, exec, hasBrew =
   return results;
 }
 
-// Lists what it would install with each command, asks ONE yes/no and installs only after an explicit yes. Never returns "fail":
-// recommended skills are not a requirement, so a failed install is reported in the details but does not fail the installer.
-export async function offerRecommended({ webUi, isTTY, ask, say, ...rest }) {
-  if (!isTTY) return { status: "skip", text: "not an interactive terminal", installed: [] };
-  say("  Recommended skills (third party, installed for your user in ~/.claude, latest version of each):");
-  for (const s of recommendedSkills(webUi)) for (const c of s.commands) say(`    ${s.name} (${s.license}): ${c.join(" ")}`);
-  say(`  ${USAGE_NOTE}`);
-  if (!/^(y|yes|s|si|sí)$/i.test((await ask("  Install them? [y/N] ")).trim())) return { status: "skip", text: "not installed", installed: [] };
-  const results = await installRecommended({ webUi, ...rest });
-  const installed = results.filter((r) => r.status === "ok").map((r) => r.name);
-  return { status: installed.length ? "ok" : "skip", text: "", installed, details: results.map((r) => `${MARK[r.status]} ${r.name}: ${r.text}`) };
-}
+// Recommended skills are not a requirement: a failed one is reported in the details and does not fail the installer.
+const skillsStep = (results) => ({ status: results.some((r) => r.status === "ok") ? "ok" : "skip", details: results.map((r) => `${{ ok: "✓", skip: "•", fail: "✗" }[r.status]} ${r.name}: ${tr(r.text)}`) });
 
 // Clones into a temp dir and copies only skills/unslop plus the repo's LICENSE (CC-BY-4.0 asks to keep the credit); nothing is bundled in skuizops.
 async function installUnslop(home, exec) {
@@ -237,249 +291,308 @@ export const firstErrorLine = (text) => {
   return lines.find((l) => /error|ERR!|failed/i.test(l)) ?? lines[0] ?? "install failed";
 };
 
-export function welcomePrompt({ oldVersion, newVersion, backups = [], configured = [] }) {
-  const what = !oldVersion ? `installed v${newVersion}` : oldVersion !== newVersion ? `updated from v${oldVersion} to v${newVersion}` : `confirmed up to date at v${newVersion}`;
-  const saved = backups.length ? ` These files had local edits and were backed up before being replaced: ${backups.join(", ")}. Tell the user where the backups are.` : "";
-  const conf = configured.length ? ` The setup also did this: ${configured.join("; ")}. Mention it in one line. Settings changed, so the lemon orchestrator applies to NEW sessions, not this one: tell the user to open a new session to get it.` : "";
-  return `skuizops was just ${what} in this project by the setup command.${saved}${conf} Greet the user in one short line in the language they have been using in this session (Spanish if there is no history), say what changed in one or two lines, and if the project has no .claude/verification directory, suggest running the create-verification-skill skill, and say that running it uses the user's plan usage, that how much depends on the project size and the plan (give no figures), and that you will run it only after an explicit yes from the user. Do not run any command.`;
-}
+// --- menu ---
 
-export function hasSession(cwd, home = homedir()) {
-  try {
-    return readdirSync(join(home, ".claude", "projects", encodeProjectDir(realpathSync(cwd)))).some((f) => f.endsWith(".jsonl"));
-  } catch {
-    return false;
-  }
-}
+const tilde = (path, home = homedir()) => (path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
 
-// --- display ---
-
-const fancy = process.stdout.isTTY && !process.env.NO_COLOR;
-const paint = (code, s) => (fancy ? `\x1b[${code}m${s}\x1b[0m` : s);
-const green = (s) => paint(32, s);
-const yellow = (s) => paint(33, s);
-const red = (s) => paint(31, s);
-const dim = (s) => paint(2, s);
-const FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-export const MARK = { ok: green("✓"), skip: yellow("•"), fail: red("✗") };
-export const out = (s) => process.stdout.write(`${s}\n`);
-export { dim };
-
-// fn(ui) returns { status: "ok" | "skip", text?, details? } or throws.
-export async function step(label, fn) {
-  let timer;
-  let i = 0;
-  const clear = () => fancy && process.stdout.write("\r\x1b[2K");
-  const pause = () => {
-    clearInterval(timer);
-    clear();
+// state: what look() returns. Only what this project needs is offered: no GitHub entry when the branches are protected,
+// no skills entry when none is missing.
+export function menuView({ installed, github, missing, failing }, project, latest = VERSION) {
+  const old = Boolean(installed) && isNewer(latest, installed);
+  const problems = failing.filter((name) => name !== "plugin");
+  const [label, hint] = !installed
+    ? [`Install v${latest}`, "Plugin, git hooks, deny rules and lemon, only for this project"]
+    : old
+      ? [`Update to v${latest}`, `From v${installed}. Also repairs the setup`]
+      : failing.length
+        ? ["Repair the setup", `Fixes ${failing.join(", ")}`]
+        : ["Run the setup again", "Everything is up to date"];
+  const can = github.state === "missing" || github.state === "outdated";
+  const row = (name, style, text) => [["dim", tr(name).padEnd(9)], [style, text]];
+  return {
+    title: "↑ ↓ Enter · q leaves",
+    level: installed ? Math.max(0.2, 1 - (problems.length + (old ? 2 : 0)) / 9) : 0,
+    status: [
+      row("Project", null, tilde(project)),
+      row("Plugin", installed && !old ? "green" : "yellow", !installed ? "not installed" : old ? `v${installed}, v${latest} is out` : `v${installed}`),
+      row("Setup", installed && !problems.length ? "green" : "yellow", !installed ? "not done yet" : problems.length ? `${problems.length} to fix: ${problems.join(", ")}` : "complete"),
+      row("GitHub", github.state === "ok" ? "green" : can ? "yellow" : "dim", { ok: "branches protected", missing: "branches not protected", outdated: "protected with an old ruleset", none: github.why }[github.state]),
+    ],
+    items: [
+      { value: "install", label, hint },
+      { value: "check", label: "Check the setup", hint: "One line per check. Changes nothing" },
+      ...(can ? [{ value: "github", label: "Protect the branches on GitHub", hint: `Ruleset on ${github.repo}. Asks first` }] : []),
+      ...(missing.length ? [{ value: "skills", label: `Add skills: ${missing.map((s) => s.name).join(", ")}`, hint: "Third party. Only the ones you do not have" }] : []),
+      ...(installed ? [{ value: "uninstall", label: "Uninstall", hint: "Shows what it removes and asks first" }] : []),
+      { value: "lang", label: "Idioma · Language", hint: "Español, English" },
+      { value: "exit", label: "Exit", hint: "Changes nothing" },
+    ],
   };
-  if (fancy) timer = setInterval(() => process.stdout.write(`\r\x1b[2K${paint(36, FRAMES[i++ % FRAMES.length])} ${label}`), 80);
-  let result;
-  try {
-    result = await fn({ pause });
-  } catch (error) {
-    pause();
-    out(`${MARK.fail} ${label}`);
-    out(dim(`    ${String(error.stderr || error.message || error).trim().split("\n").join("\n    ")}`));
-    return { status: "fail" };
-  }
-  pause();
-  out(`${MARK[result.status]} ${label}${result.text ? ` ${dim(result.text)}` : ""}`);
-  for (const d of result.details ?? []) out(dim(`    ${d}`));
-  return result;
 }
 
-// Runs with the terminal attached, so a long download shows its own progress instead of a silent spinner.
-const runShown = (cmd, args, cwd) =>
-  new Promise((resolve, reject) =>
-    spawn(cmd, args, { cwd, stdio: "inherit" })
-      .on("error", reject)
-      .on("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(" ")} failed with ${signal ?? `exit code ${code}`}`)))));
-const claude = (...args) => run("claude", args, { maxBuffer: 1 << 24 });
-const claudeIn = (cwd, ...args) => run("claude", args, { cwd, maxBuffer: 1 << 24 });
-const claudeJson = async (...args) => JSON.parse((await claude(...args)).stdout);
-const gitRoot = async (cwd) => {
-  try {
-    return (await run("git", ["-C", cwd, "rev-parse", "--show-toplevel"])).stdout.trim();
-  } catch {
-    return null;
-  }
+// --- steps of the machine ---
+
+const claudeJson = async (exec, ...args) => JSON.parse((await exec("claude", args)).stdout);
+// Runs a slow command and hands its latest output to seen(), so a long download shows how far it is.
+const runWatched = (cmd, args, cwd, seen) =>
+  new Promise((resolve, reject) => {
+    let tail = "";
+    const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => seen((tail = (tail + data).slice(-4000))));
+    child.on("error", reject);
+    child.on("close", (code, signal) => (code === 0 ? resolve() : reject(Object.assign(new Error(`${cmd} ${args.join(" ")} failed with ${signal ?? `exit code ${code}`}`), { stderr: tail }))));
+  });
+// Opens Claude Code in this terminal and ends with it.
+const openClaude = (args) => new Promise((resolve) => spawn("claude", args, { stdio: "inherit" }).on("error", () => resolve(1)).on("exit", (code) => resolve(code ?? 0)));
+// What the flow touches outside its own files. Tests pass their own.
+const MACHINE = { home: homedir(), env: process.env, exec: (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), github: realExec, watch: runWatched, open: openClaude, ask, interactive };
+
+const settle = ({ status, message }) => {
+  if (status === "fail") throw new Error(message);
+  return { status, text: message };
 };
 
-async function main() {
-  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  out(`\n${paint("1;35", "skuizops")} ${dim(`v${version}`)}\n`);
-  const cwd = process.cwd();
-  const env = { oldVersion: null, newVersion: null, backups: [], configured: [] };
-  let failed = false;
-  const track = (r) => (failed ||= r.status === "fail");
-
+// Where the setup acts. Claude Code reads its settings and enabledPlugins from the folder the session starts in, so a
+// subfolder session needs its own copy; hooks and trust belong to the repo root.
+export async function place(cwd = process.cwd(), { exec } = MACHINE) {
+  let root = null;
   try {
-    await run("claude", ["--version"]);
-  } catch {
-    out(`${MARK.fail} Claude Code not found`);
-    out(dim("    Install Claude Code first: https://claude.com/claude-code"));
-    process.exit(1);
+    root = (await exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"])).stdout.trim();
+  } catch {}
+  const project = root ?? cwd;
+  const sub = root && real(cwd) !== real(root) ? cwd : null;
+  return { cwd, root, project, sub, dirs: sub ? [project, sub] : [project] };
+}
+
+// What is already there. Only reads. GitHub is asked only when there is someone to offer it to.
+export async function look({ cwd, root, project, dirs }, { home, env, exec, github: gh, interactive } = MACHINE) {
+  const [plugins, markets, github] = await Promise.all([
+    claudeJson(exec, "plugin", "list", "--json"),
+    claudeJson(exec, "plugin", "marketplace", "list", "--json"),
+    root && interactive ? rulesetState({ exec: gh, cwd: root }) : { state: "none", why: "not a git repository" },
+  ]);
+  const rows = check({ project, session: cwd, home, env, latest: VERSION });
+  return {
+    installed: pluginVersion(plugins, project),
+    folder: staleFolder(markets),
+    github,
+    missing: missingSkills({ webUi: hasWebUi(readPackage(project)), plugins, home, dirs }),
+    rows,
+    failing: rows.filter((r) => r.status === "fail").map((r) => r.name),
+  };
+}
+
+const say = (s) => out(dim(s));
+// A row of the check. Its name and its text are translated apart: they are separate texts.
+export const rowLine = ({ status, name, text }) => `${{ ok: "✓", fail: "✗", info: "•" }[status]} ${tr(name)}${text ? `: ${tr(text)}` : ""}`;
+
+const askGithub = async ({ repo, requireVerify }, { ask }) => {
+  say(`  GitHub ruleset on ${repo}: no direct push, force push or deletion on the default, main, develop and release branches.`);
+  say(requireVerify ? "  Changes go through pull requests with their threads resolved, and the verify check must pass." : "  Changes go through pull requests with their threads resolved.");
+  say("  It applies to every collaborator, you included. Whether the repo is public or private does not change.");
+  return isYes(await ask("  Protect them? [y/N] "));
+};
+const protect = (github, root, { github: gh }) => step("GitHub ruleset", async () => {
+  await applyRuleset({ ...github, exec: gh, cwd: root });
+  return { status: "ok", text: `${github.repo}${github.requireVerify ? ", verify must pass" : ""}` };
+});
+const addSkills = (skills, { home, exec }) => step("Recommended skills", async () => skillsStep(await installRecommended({ skills, home, exec })));
+
+// Returns the exit code.
+export async function install({ cwd, root, project, sub, dirs }, state, machine = MACHINE) {
+  const { home, env: vars, exec, watch, open, ask, interactive } = machine;
+  // Every question comes before the first change, so the rest runs without stopping.
+  let github = false;
+  let skills = [];
+  if (state.folder) {
+    say(`  skuizops comes from a folder on this machine, ${tilde(state.folder.path, home)} (${state.folder.version ? `v${state.folder.version}` : "no plugin in it"}), so v${VERSION} never arrives.`);
+    say("  From GitHub, new versions reach every project that uses it. The folder itself is not touched.");
+  }
+  const switchSource = state.folder && interactive && !/^n/i.test((await ask("  Get it from GitHub instead? [Y/n] ")).trim());
+  if (interactive) {
+    if (["missing", "outdated"].includes(state.github.state)) github = await askGithub(state.github, machine);
+    // On an update the menu offers them, so whoever said no is not asked again every time.
+    if (!state.installed && (await offerRecommended({ skills: state.missing, isTTY: interactive, ask, say }))) skills = state.missing;
   }
 
+  let version = null;
+  let failed = false;
+  const track = (r) => (failed ||= r.status === "fail");
+  openPanel(state.installed ? (isNewer(VERSION, state.installed) ? `Updating to v${VERSION}` : "Setting up") : `Installing v${VERSION}`, 11 + (sub ? 3 : 0) + (github ? 1 : 0) + (skills.length ? 1 : 0) + (onPath("codex") ? 5 : 0));
+
   track(await step("Marketplace", async () => {
-    const action = pickMarketplaceAction(await claudeJson("plugin", "marketplace", "list", "--json"));
-    await (action === "add" ? claude("plugin", "marketplace", "add", REPO) : claude("plugin", "marketplace", "update", MARKETPLACE));
+    if (switchSource) {
+      await useGithub(home, exec);
+      return { status: "ok", text: "now from GitHub" };
+    }
+    const action = pickMarketplaceAction(await claudeJson(exec, "plugin", "marketplace", "list", "--json"));
+    await exec("claude", ["plugin", "marketplace", action, action === "add" ? REPO : MARKETPLACE]);
     return { status: "ok", text: action === "add" ? "added" : "updated" };
   }));
 
-  const root = await gitRoot(cwd);
-  const project = root ?? cwd;
-  // Claude Code reads enabledPlugins from the folder the session starts in: a subfolder session needs its own install.
-  const pluginDirs = root && real(cwd) !== real(root) ? [project, cwd] : [project];
   track(await step("Plugin", async () => {
-    const before = await claudeJson("plugin", "list", "--json");
-    env.oldVersion = pluginVersion(before, project);
-    for (const dir of pluginDirs) await claudeIn(dir, "plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project");
-    const after = await claudeJson("plugin", "list", "--json");
-    env.newVersion = pluginVersion(after, project);
-    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
+    const before = await claudeJson(exec, "plugin", "list", "--json");
+    for (const dir of dirs) await exec("claude", ["plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project"], { cwd: dir });
+    const after = await claudeJson(exec, "plugin", "list", "--json");
+    version = pluginVersion(after, project);
+    if (!version) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
+    if (isNewer(VERSION, version)) throw new Error(state.folder ? `still v${version}, v${VERSION} is out: the marketplace is the folder ${state.folder.path}. Update that folder, or run this in a terminal and accept GitHub` : `still v${version}, v${VERSION} is out`);
     const details = hasUserPlugin(after) ? [`also installed for your user, so it runs in every folder. To keep it to its projects, re-run this setup in each of them, then: claude plugin uninstall ${PLUGIN} --scope user`] : [];
-    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion} for this project`, details };
-    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}`, details };
-    return { status: "skip", text: `already up to date (v${env.newVersion})`, details };
+    if (!state.installed) return { status: "ok", text: `v${version}, for this project`, details };
+    if (state.installed !== version) return { status: "ok", text: `v${state.installed} → v${version}`, details };
+    return { status: "skip", text: `already v${version}`, details };
   }));
 
-  track(await step("Auto-update", async () => {
-    const r = setAutoUpdate(homedir());
-    if (r.status === "fail") throw new Error(r.message);
-    if (r.status === "ok") env.configured.push("turned on auto-update for the skuizops marketplace, so new versions install on their own");
-    return { status: r.status, text: r.message };
-  }));
+  track(await step("Auto-update", async () => settle(setAutoUpdate(home))));
+  track(await step("Auto mode", async () => settle(keepAutoModeDefaults(home))));
 
   track(await step("Git hooks", async () => {
     if (!root) return { status: "skip", text: "not a git repository" };
-    const { actions, backups } = installHooks(cwd);
-    env.backups = backups;
+    const { actions } = installHooks(cwd, vars);
     const changes = actions.filter((a) => /^(Updated|Installed|Backed up|Replaced)/.test(a));
     const upToDate = actions.filter((a) => a.endsWith("is up to date")).length;
-    return { status: changes.length ? "ok" : "skip", text: changes.length ? "" : "up to date", details: upToDate ? [...changes, `${upToDate} files up to date`] : changes };
+    return { status: changes.length ? "ok" : "skip", text: changes.length ? `${changes.length} changes` : "up to date", details: changes.length && upToDate ? [...changes, `${upToDate} files up to date`] : changes };
   }));
 
   track(await step("Trust", async () => {
-    if (isTrusted(project)) return { status: "skip", text: "already trusted" };
-    trust(project);
-    env.configured.push("trusted the project");
-    return { status: "ok", text: `trusted ${project}` };
+    if (isTrusted(project, { ...vars, HOME: home })) return { status: "skip", text: "already trusted" };
+    trust(project, { ...vars, HOME: home });
+    return { status: "ok", text: tilde(project, home) };
   }));
 
-  track(await step("Lemon orchestrator", async () => {
-    const r = setLemonAgent(project);
-    if (r.status === "fail") throw new Error(r.message);
-    env.configured.push(r.status === "ok" ? "set lemon as the default agent in .claude/settings.json" : `lemon: ${r.message}`);
-    return { status: r.status, text: r.message };
-  }));
-
-  track(await step("Output style", async () => {
-    const r = setOutputStyle(project);
-    if (r.status === "fail") throw new Error(r.message);
-    env.configured.push(r.status === "ok" ? `turned on the brief output style (remove "outputStyle" from .claude/settings.json to turn it off)` : `output style: ${r.message}`);
-    return { status: r.status, text: r.message };
-  }));
-
-  track(await step("Deny rules", async () => {
-    const r = setDenyRules(project);
-    if (r.status === "fail") throw new Error(r.message);
-    if (r.status === "ok") env.configured.push("added deny rules to .claude/settings.json for secrets, discarding work, skipping git hooks and publishing");
-    return { status: r.status, text: r.message };
-  }));
-
-  // Claude Code reads .claude/settings.json only from the folder it starts in: a subfolder session needs its own copy.
-  if (root && real(cwd) !== real(root)) {
-    const sub = basename(cwd);
-    track(await step(`Deny rules (${sub})`, async () => {
-      const r = setDenyRules(cwd, { root: project });
-      if (r.status === "fail") throw new Error(r.message);
-      if (r.status === "ok") env.configured.push(`added deny rules to ${sub}/.claude/settings.json`);
-      return { status: r.status, text: r.message };
-    }));
-    track(await step(`Lemon orchestrator (${sub})`, async () => {
-      const r = setLemonAgent(cwd);
-      if (r.status === "fail") throw new Error(r.message);
-      if (r.status === "ok") env.configured.push(`set lemon as the default agent in ${sub}/.claude/settings.json`);
-      return { status: r.status, text: r.message };
-    }));
-    track(await step(`Output style (${sub})`, async () => {
-      const r = setOutputStyle(cwd);
-      if (r.status === "fail") throw new Error(r.message);
-      if (r.status === "ok") env.configured.push(`turned on the brief output style in ${sub}/.claude/settings.json`);
-      return { status: r.status, text: r.message };
-    }));
+  for (const dir of dirs) {
+    const at = dir === sub ? ` (${basename(sub)})` : "";
+    track(await step(`Lemon orchestrator${at}`, async () => settle(setLemonAgent(dir))));
+    track(await step(`Output style${at}`, async () => settle(setOutputStyle(dir, home))));
+    track(await step(`Deny rules${at}`, async () => settle(setDenyRules(dir, { root: project, env: { ...vars, HOME: home } }))));
   }
 
-  track(await step("Playwright",async ({ pause }) => {
+  track(await step("Playwright", async ({ progress }) => {
     const pkg = readPackage(project);
     if (!hasWebUi(pkg)) return { status: "skip", text: "no web UI detected" };
     const had = hasPlaywright(pkg);
     try {
       if (!had) {
         const [cmd, ...cmdArgs] = playwrightInstallCommand(readdirSync(project));
-        await run(cmd, cmdArgs, { cwd: project, maxBuffer: 1 << 24 });
+        await exec(cmd, cmdArgs, { cwd: project });
       }
-      pause();
-      out(dim("  Playwright: checking Chromium (a first download can take a few minutes)"));
-      await runShown("npx", ["playwright", "install", "chromium"], project);
+      progress("checking Chromium");
+      await watch("npx", ["playwright", "install", "chromium"], project, (tail) => {
+        const at = tail.match(/\d+% of [\d.]+ \w+/g)?.at(-1);
+        if (at) progress(`Chromium ${at}`);
+      });
     } catch (error) {
       throw new Error(firstErrorLine(error.stderr || error.message));
     }
-    env.configured.push(had ? "Playwright was already installed" : "installed Playwright and Chromium");
-    return had ? { status: "skip", text: "already installed" } : { status: "ok", text: "installed" };
+    if (had) return { status: "skip", text: "already installed" };
+    return { status: "ok", text: "installed" };
   }));
 
-  track(await step("Recommended skills", async ({ pause }) => {
-    const ask = async (question) => {
-      pause();
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        return await rl.question(question);
-      } finally {
-        rl.close();
-      }
-    };
-    const r = await offerRecommended({ webUi: hasWebUi(readPackage(project)), home: homedir(), project, isTTY: process.stdin.isTTY, ask, say: (s) => out(dim(s)), exec: (cmd, args) => run(cmd, args, { cwd: project, maxBuffer: 1 << 24 }) });
-    if (r.installed.length) env.configured.push(`installed the recommended skills ${r.installed.join(", ")}; they apply to NEW sessions`);
-    return r;
-  }));
-
-  track({ status: (await setupCodex({ step, out, MARK, dim }, { home: homedir(), root, exec: (cmd, args) => run(cmd, args, { maxBuffer: 1 << 24 }) })) ? "fail" : "ok" });
+  if (github) track(await protect(state.github, root, machine));
+  if (skills.length) await addSkills(skills, machine);
+  track({ status: (await setupCodex({ step, out, MARK, dim }, { home, root, exec })) ? "fail" : "ok" });
 
   // Reported but not tracked: a failed check tells the human what to fix, it is not an installer error.
+  let bad = [];
   await step("Check", async () => {
-    const rows = check({ project, session: cwd });
-    return { status: rows.some((r) => r.status === "fail") ? "fail" : "ok", details: rows.map(format) };
+    const rows = check({ project, session: cwd, home, env: vars, latest: VERSION });
+    bad = rows.filter((r) => r.status === "fail").map((r) => r.name);
+    return { status: bad.length ? "fail" : "ok", text: bad.length ? `${bad.length} to fix` : "", details: rows.map(rowLine) };
   });
+  await closePanel();
 
   out("");
   if (failed) {
-    out(red("Finished with errors"));
-    process.exit(1);
+    out(paint("red", tr("Finished with errors")));
+    return 1;
   }
-  out(green("All set"));
-  const hint = root && commitHint(root, [...pluginDirs.flatMap((d) => ["settings.json", `output-styles/${OUTPUT_STYLE}.md`].map((f) => join(relative(real(root), real(d)), ".claude", f))), ...HOOK_PATHS]);
-  if (hint) out(dim(hint));
+  // Said here, not by a Claude session: that costs plan usage, and one that continues old work answers about that work.
+  out(bad.length ? paint("yellow", tr(`skuizops v${version} is installed. Still to fix: ${bad.join(", ")}`)) : paint("green", tr(`skuizops v${version} is ready to use in this project`)));
+  const hint = root && commitHint(root, [...dirs.flatMap((d) => ["settings.json", `output-styles/${OUTPUT_STYLE}.md`].map((f) => join(relative(real(root), real(d)), ".claude", f))), ...HOOK_PATHS]);
+  if (hint) say(hint);
 
-  if (process.env.CLAUDECODE) {
-    out("Exit Claude and run `claude --continue` to load the update.");
-    return;
+  if (vars.CLAUDECODE) {
+    out("Exit Claude and open it again: new sessions start with lemon.");
+    return 0;
   }
-  out(yellow("Heads up: the Claude session that opens next uses your plan usage. How much depends on the project size and your plan."));
-  const prompt = welcomePrompt(env);
-  const args = [...(hasSession(cwd) ? ["--continue"] : []), prompt];
-  if (!process.stdin.isTTY) {
-    out(`Run: claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
-    return;
+  if (!interactive) {
+    out("Open it with: claude");
+    return 0;
   }
-  const child = spawn("claude", args, { stdio: "inherit" });
-  child.on("exit", (code) => process.exit(code ?? 0));
+  out("Opening a new Claude session, with lemon.");
+  say("Your last one is still there: claude --continue");
+  return open([]);
+}
+
+const remove = async () => (await import("./uninstall.mjs")).uninstall({ step, out, MARK, dim, openPanel, closePanel });
+
+// Both languages at once: nobody has chosen yet.
+export const LANGS = {
+  title: "↑ ↓ Enter",
+  level: 1,
+  status: [[["bold", "Idioma · Language"]]],
+  items: [
+    { value: "es", label: "Español", hint: "El instalador y lo que te escriben los agentes" },
+    { value: "en", label: "English", hint: "The installer and what the agents write to you" },
+  ],
+};
+// process.env: the check reads it, and the Claude session this opens gets the same language.
+const useLang = (code) => setLang((process.env.SKUIZOPS_LANG = String(code)));
+async function pickLang({ save = true } = {}) {
+  const code = await menu(LANGS);
+  if (!code) return false;
+  if (save) saveLang(homedir(), code);
+  useLang(code);
+  return true;
+}
+
+// Returns the exit code. No argument: the menu in a terminal, the setup without questions in a pipe. install, update: the setup without the menu.
+async function main(command) {
+  const saved = savedLang(homedir(), process.env);
+  if (saved) useLang(saved);
+  // The uninstall would remove the choice again, so it is not saved there.
+  else if (interactive && !(await pickLang({ save: command !== "uninstall" }))) return 0;
+  if (command === "uninstall") return remove();
+  try {
+    await run("claude", ["--version"]);
+  } catch {
+    out(`${MARK.fail} ${tr("Claude Code not found")}`);
+    say("    Install Claude Code first: https://claude.com/claude-code");
+    return 1;
+  }
+  const here = await place();
+  let state = look(here);
+  state.catch(() => {}); // awaited below; the wordmark plays meanwhile
+  await intro(VERSION);
+  state = await busy("Looking at this project", state);
+  if (!interactive || ["install", "update"].includes(command)) return install(here, state);
+
+  for (;;) {
+    const pick = await menu(menuView(state, here.project));
+    if (pick === "install") return install(here, state);
+    if (pick === "uninstall") return remove();
+    if (pick === null || pick === "exit") return 0;
+    if (pick === "lang") {
+      await pickLang();
+      continue;
+    }
+    if (pick === "check") {
+      for (const row of state.rows) out(`${{ ok: MARK.ok, fail: MARK.fail, info: MARK.skip }[row.status]} ${tr(row.name)}${row.text ? ` ${dim(row.text)}` : ""}`);
+      out("");
+      continue;
+    }
+    if (pick === "github" && (await askGithub(state.github, MACHINE))) await protect(state.github, here.root, MACHINE);
+    if (pick === "skills" && (await offerRecommended({ skills: state.missing, isTTY: true, ask, say }))) await addSkills(state.missing, MACHINE);
+    out("");
+    state = await busy("Looking again", look(here));
+  }
 }
 
 if (isMain(import.meta.url)) {
-  if (process.argv[2] === "uninstall") process.exitCode = await (await import("./uninstall.mjs")).uninstall({ step, out, MARK, dim });
-  else await main();
+  try {
+    process.exitCode = await main(process.argv[2]);
+  } catch (error) {
+    out(`${MARK.fail} ${tr(firstErrorLine(error.stderr || error.message))}`);
+    process.exitCode = 1;
+  }
 }

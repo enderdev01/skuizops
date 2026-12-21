@@ -54,20 +54,25 @@ Un comando, dentro de tu proyecto:
 npx github:enderdev01/skuizops
 ```
 
-Eso es todo. El comando:
+La primera vez pregunta el idioma, español o inglés: es el del instalador y el de lo que te escriben los agentes. Lo guarda como `SKUIZOPS_LANG` en `~/.claude/settings.json` y se cambia desde el menú.
 
-- instala o actualiza el marketplace y el plugin, solo para este proyecto (`--scope project`, nunca para todo tu usuario);
+Después abre un menú con el estado del proyecto. Ofrece solo lo que hace falta: instalar, actualizar o reparar, revisar el setup, proteger las ramas en GitHub, agregar las skills que no tengas y desinstalar. Para ir directo, sin menú: `npx github:enderdev01/skuizops update`. En un pipe o en CI no hay menú ni preguntas.
+
+Al instalar o actualizar, primero hace todas las preguntas y después trabaja sin parar:
+
+- instala o actualiza el marketplace y el plugin, solo para este proyecto (`--scope project`, nunca para todo tu usuario). Si tu marketplace es una carpeta local con una versión vieja, ofrece pasarlo a GitHub: desde una carpeta no llegan las versiones nuevas;
 - activa el auto-update: las versiones nuevas se instalan solas al abrir Claude Code (si lo tienes en `false`, lo respeta);
 - instala los hooks de git (si editaste alguno, guarda una copia `.local-<fecha>` antes de reemplazarlo);
 - marca el proyecto como confiable y deja a `lemon` como agente por defecto (sin pisar tu configuración);
 - escribe reglas deny en `.claude/settings.json`, después de las tuyas: secretos, borrar trabajo sin commit, saltarse los hooks de git, publicar;
 - activa el estilo de salida `brief` (respuestas breves; se desactiva quitando la clave `outputStyle` de `.claude/settings.json`; si ya tienes uno, lo respeta);
-- ofrece, con un solo sí/no, instalar skills recomendadas de terceros (ponytail, engram y, con UI web, unslop y stageshow; detalle y licencias en el README del plugin). Sin un sí explícito no instala nada;
+- agrega `"$defaults"` a las listas `autoMode` de `~/.claude/settings.json` que no lo tengan: sin él, tus entradas reemplazan a las de Claude Code en vez de sumarse;
+- si eres admin del repo y sus ramas no están protegidas (o lo están con un ruleset viejo), ofrece aplicar el ruleset en GitHub. No cambia si el repo es público o privado;
+- en la primera instalación ofrece, con un solo sí/no, las skills recomendadas de terceros que no tengas (ponytail, engram y, con UI web, unslop y stageshow; detalle y licencias en el README del plugin). Cuenta las que ya tienes en tu usuario o en el proyecto, y si no falta ninguna no pregunta. Sin un sí explícito no instala nada;
 - si tienes `codex` instalado, configura también skuizops para Codex (ver [Codex](#codex));
-- avisa de que la sesión de Claude que abre usa el consumo de tu plan;
-- reabre Claude Code con un saludo.
+- dice que está listo para usar, o qué falta arreglar, y abre una sesión nueva de Claude Code, ya con `lemon`. No envía ningún mensaje, así que no consume tu plan. Tu sesión anterior sigue en `claude --continue`.
 
-Para actualizar, ejecuta el mismo comando otra vez.
+Para actualizar, ejecuta el mismo comando otra vez. Con `"prefersReducedMotion": true` en `~/.claude/settings.json`, o con `NO_COLOR`, no hay animación.
 
 ## Desinstalar
 
@@ -77,15 +82,15 @@ Dentro de tu proyecto:
 npx github:enderdev01/skuizops uninstall
 ```
 
-Muestra lo que va a quitar y pregunta una vez `Uninstall skuizops? [y/N]`. Sin terminal interactiva o sin un sí, no cambia nada. Quita:
+También está en el menú. Muestra lo que va a quitar y pregunta una vez `¿Desinstalar skuizops? [s/N]`. Sin terminal interactiva o sin un sí, no cambia nada. Quita:
 
 - los hooks de git y guards que instaló (si editaste un archivo, lo conserva) y `core.hooksPath` si apunta a `.githooks` y ya no queda nada ahí;
 - el proyecto de la lista de confiables (si hay otros proyectos confiables, los lista: ejecuta la desinstalación en cada uno);
 - `agent` (si es `skuizops:lemon`) y `outputStyle` (si es `brief`) de `.claude/settings.json`, y `.claude/output-styles/brief.md` si no lo editaste;
-- la entrada del marketplace en `~/.claude/settings.json`, el plugin y el marketplace;
+- la entrada del marketplace y el idioma (`SKUIZOPS_LANG`) en `~/.claude/settings.json`, el plugin y el marketplace;
 - lo que añadió para Codex: los agentes `~/.codex/agents/skuizops-*.toml`, el bloque de lemon en `.codex/config.toml`, la entrada de confianza en `~/.codex/config.toml` y, si `codex` está instalado, el plugin y el marketplace de Codex.
 
-No toca las skills de terceros (ponytail, engram, unslop, stageshow), Playwright, ni tu `.claude/verification` y `scripts/control.mjs`. Después, reinicia las sesiones de Claude abiertas.
+No toca las skills de terceros (ponytail, engram, unslop, stageshow), Playwright, tu `.claude/verification` y `scripts/control.mjs`, el `"$defaults"` de tus listas `autoMode`, ni el ruleset de GitHub (se borra en Settings > Rules). Después, reinicia las sesiones de Claude abiertas.
 
 <details>
 <summary>Instalación manual</summary>

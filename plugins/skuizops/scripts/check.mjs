@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DENY, missingDeny } from "./deny-rules.mjs";
 import { sources } from "./install-hooks.mjs";
 import { isNewer } from "./update-check.mjs";
-import { inScope, isMain, isTrusted, mainWorktree, projectDir, real, sessionDir } from "./scope.mjs";
+import { fold, inScope, isMain, isTrusted, mainWorktree, projectDir, real, sessionDir } from "./scope.mjs";
 
 const ID = "skuizops@juicebar";
 const LEMON = "skuizops:lemon";
@@ -45,11 +45,14 @@ function projectSettings(project) {
   return settings && typeof settings === "object" && !Array.isArray(settings) ? { settings } : { problem: "invalid JSON" };
 }
 
-function pluginRow(home, project, version) {
-  const entry = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins?.[ID]?.[0];
+function pluginRow(home, project, version, latest) {
+  const entries = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins?.[ID] ?? [];
+  const here = (e) => typeof e.projectPath === "string" && fold(real(e.projectPath)) === fold(real(project));
+  const entry = entries.find(here) ?? entries.find((e) => e.scope === "user") ?? entries[0];
   const flags = [join(home, ".claude", "settings.json"), join(project, ".claude", "settings.json")].map((f) => readJson(f)?.enabledPlugins?.[ID]);
   if (!entry) return fail("plugin", `not installed. Run the installer: ${INSTALL}`);
   if (!flags.includes(true) || flags.includes(false)) return fail("plugin", `installed but not enabled. Run the installer: ${INSTALL}`);
+  if (isNewer(latest, entry.version)) return fail("plugin", `v${entry.version} is installed here, v${latest} is out. Run the installer: ${INSTALL}`);
   return ok("plugin", `v${version}`);
 }
 
@@ -76,11 +79,12 @@ function denyRow({ settings, problem }, session) {
 }
 
 // Auto mode reads its lists from the user's settings only. A list without "$defaults" replaces the built-in entries.
+export const bareAutoMode = (settings) => ["environment", "allow", "soft_deny", "hard_deny"].filter((k) => Array.isArray(settings?.autoMode?.[k]) && !settings.autoMode[k].includes("$defaults"));
+
 function autoModeRow(home) {
-  const lists = readJson(join(home, ".claude", "settings.json"))?.autoMode ?? {};
-  const bare = ["environment", "allow", "soft_deny", "hard_deny"].filter((k) => Array.isArray(lists[k]) && !lists[k].includes("$defaults"));
+  const bare = bareAutoMode(readJson(join(home, ".claude", "settings.json")));
   if (!bare.length) return ok("auto mode defaults");
-  return fail("auto mode defaults", `autoMode.${bare.join(", autoMode.")} in ~/.claude/settings.json has no "$defaults", so it replaces the built-in entries: add "$defaults" to it`);
+  return fail("auto mode defaults", `autoMode.${bare.join(", autoMode.")} in ~/.claude/settings.json has no "$defaults", so it replaces the built-in entries: run ${INSTALL}, which adds it`);
 }
 
 // The sandbox stops what a command it runs can reach (files outside the project, other hosts), which deny rules cannot.
@@ -147,7 +151,9 @@ const rootRow = (project, session) =>
 // Returns one row per check: { status: "ok" | "fail" | "info", name, text }.
 // `project` is the repo root, `session` the folder the session opened in.
 // host "codex" skips the Claude-only rows (plugin installed/enabled, default agent).
-export function check({ project, session = project, home = homedir(), env = process.env, pluginRoot = fileURLToPath(new URL("..", import.meta.url)), host = "claude" }) {
+// latest: the installer's own version. It checks from a copy npx just brought, so the installed plugin may be older. Not set
+// inside a session, where a newer local copy (--plugin-dir) is someone developing the plugin.
+export function check({ project, session = project, home = homedir(), env = process.env, pluginRoot = fileURLToPath(new URL("..", import.meta.url)), host = "claude", latest }) {
   const { version } = readJson(join(pluginRoot, ".claude-plugin", "plugin.json")) ?? {};
   const config = projectSettings(session);
   const { hooks, guards, installedBy, newer } = hookProblems(project, version);
@@ -155,7 +161,7 @@ export function check({ project, session = project, home = homedir(), env = proc
   const installed = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins;
   const old = oldNames(project, home, config, installed);
   const where = real(project) === real(session) ? undefined : session;
-  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), sandboxRow(home, config.settings)];
+  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version, latest), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), sandboxRow(home, config.settings)];
   return [
     ...rootRow(project, session),
     ...claudeOnly,

@@ -101,9 +101,9 @@ Bash rules match the command text: `sh -c '…'` or an absolute path gets past t
 
 ### Your own settings
 
-Two layers live in `~/.claude/settings.json`, which only you edit and `/skuizops:check` reports on:
+Two layers live in `~/.claude/settings.json`, which agents cannot edit and `/skuizops:check` reports on:
 
-- **Auto mode** reads `autoMode` from your user settings only. Keep `"$defaults"` in every list you set (`environment`, `allow`, `soft_deny`, `hard_deny`): without it your entries replace the built-in ones, including trusting the current repo. `/auto-mode-setup` drafts the list; `claude auto-mode critique` reviews it.
+- **Auto mode** reads `autoMode` from your user settings only. Keep `"$defaults"` in every list you set (`environment`, `allow`, `soft_deny`, `hard_deny`): without it your entries replace the built-in ones, including trusting the current repo. The setup adds it to a list that lacks it. `/auto-mode-setup` drafts the list; `claude auto-mode critique` reviews it.
 - **Sandbox** limits what every command it runs can reach, which no deny rule can (a dependency reading `.env` during `npm test`):
 
   ```json
@@ -127,13 +127,21 @@ Inside your project, run one command:
 npx github:enderdev01/skuizops
 ```
 
-It installs or updates the marketplace and the plugin for this project only (from a subfolder, for that subfolder too; it warns when a user-scope install still makes the plugin run in every folder), installs the git hooks (an edited hook is saved as `<file>.local-<date>` before it is replaced), trusts the project, sets lemon as the project's agent in `.claude/settings.json` (never overwriting an agent you chose or invalid JSON), adds the deny rules there after yours, installs Playwright and Chromium when it detects a web UI (using the package manager of your lockfile), and turns on the `brief` output style, optionally installs recommended skills (below), warns that the Claude session it opens uses your plan usage, and relaunches Claude Code with a welcome that says what it configured. `create-verification-skill` asks you to run it when any of that is missing. Only the human runs it.
+In a terminal it first asks for the language, once (see [Language](#language)), and opens a menu with the state of the project: install, update or repair, check, protect the branches on GitHub, add the recommended skills you do not have, uninstall. Entries that do not apply are not shown. `install` or `update` as an argument skips the menu; without a terminal there is no menu and no question. The questions come before the first change.
+
+It installs or updates the marketplace and the plugin for this project only (from a subfolder, for that subfolder too; it warns when a user-scope install still makes the plugin run in every folder), installs the git hooks (an edited hook is saved as `<file>.local-<date>` before it is replaced), trusts the project, sets lemon as the project's agent in `.claude/settings.json` (never overwriting an agent you chose or invalid JSON), adds the deny rules there after yours, installs Playwright and Chromium when it detects a web UI (using the package manager of your lockfile), and turns on the `brief` output style, and optionally installs recommended skills (below). It ends by saying that skuizops is ready to use, or what is left to fix, and opens a new Claude Code session. `create-verification-skill` asks you to run it when any of that is missing. Only the human runs it.
+
+Three things it checks before it acts:
+
+- **Where the plugin comes from.** A marketplace added from a local folder only reads that folder again, so an old one keeps every project on its version, auto-update or not. When the folder is older than the setup, it offers to move the marketplace to GitHub (the folder is not touched, the installed plugins stay). If it stays on the old version, the Plugin step fails and says why.
+- **Auto mode lists.** It adds `"$defaults"` to each `autoMode` list in `~/.claude/settings.json` that lacks it, and keeps your entries.
+- **GitHub ruleset.** With `gh` logged in as an admin of the repo, it compares the `skuizops-protected` ruleset with the current one and, when it is missing or old, offers to apply it. It never changes the visibility of the repo: that is `/skuizops:publish`. On a private repo GitHub needs a paid plan for rulesets.
 
 Run from a subfolder of a repo, it still sets hooks and trust at the repo root, and also sets lemon and the output style in the subfolder's `.claude/settings.json`, because Claude Code reads settings only from the folder it starts in. `uninstall` removes both.
 
 ### Recommended skills
 
-After the other steps, in an interactive terminal only, the setup lists the third-party skills it would install with the exact command of each and asks one yes/no for the whole package. Without an explicit yes it installs nothing. Installing or first using them can consume your plan usage; how much depends on the project size and your plan. They install for your user (`~/.claude`), never the project, at the latest version of each. One already installed is reported and not reinstalled; one that fails is reported by name and the rest continue. They are never required, so a failure does not make the setup end with an error.
+On the first install in a project, and from the menu at any time, the setup lists the third-party skills you do not have with the exact command of each and asks one yes/no for all of them. When none is missing it asks nothing. Without an explicit yes it installs nothing. Installing or first using them can consume your plan usage; how much depends on the project size and your plan. They install for your user (`~/.claude`), never the project, at the latest version of each. One that fails is reported by name and the rest continue. They are never required, so a failure does not make the setup end with an error.
 
 | Skill | Origin | License | Offered | Install |
 |---|---|---|---|---|
@@ -142,7 +150,7 @@ After the other steps, in an interactive terminal only, the setup lists the thir
 | unslop | `heydamir/unslop` | CC-BY-4.0 | web UI projects | clones the repo to a temp dir and copies `skills/unslop` plus its `LICENSE` to `~/.claude/skills/unslop`; credit: Damir Sokolovsky (`@heydamir`), https://github.com/heydamir/unslop. skuizops bundles none of it |
 | stageshow | `benjitaylor/skills` | MIT | web UI projects | `npx skills add benjitaylor/skills --skill stageshow -g -a claude-code -y` |
 
-A skill counts as installed when its plugin id (`ponytail@ponytail`, `engram@engram`) is in `claude plugin list --json`, or when `~/.claude/skills/<name>` or `.claude/skills/<name>` exists.
+A skill counts as installed when a plugin with its name, from any marketplace, is in `claude plugin list --json` for your user or this project; when `~/.claude/skills/<name>` or `.claude/skills/<name>` exists; or when an MCP server with its name is in `~/.claude.json` or the project's `.mcp.json`. When the `engram` binary is already on the PATH, only `engram setup claude-code` runs.
 
 ### Brief output style
 
@@ -150,7 +158,7 @@ The setup copies `output-styles/brief.md` to `.claude/output-styles/` and sets `
 
 ### Plan usage
 
-Before opening Claude with the welcome message, the setup warns that the session uses your plan usage. The welcome suggests `create-verification-skill` with the same warning (the amount depends on the project size and your plan) and the skill runs only after your explicit yes.
+The setup uses none: the Claude session it opens starts empty, with no message sent. `create-verification-skill` does use your plan (the amount depends on the project size and your plan), and only you start it.
 
 Manual:
 
@@ -185,7 +193,7 @@ A visual requirement nobody looked at is BLOCKED, never PASS.
 
 ## Language
 
-Agents write PR titles and bodies, and reports to the human, in Spanish. Set `SKUIZOPS_LANG` to change it, for example in `.claude/settings.json`:
+Agents write PR titles and bodies, and reports to the human, in Spanish. The setup asks for your language and saves it as `SKUIZOPS_LANG` in `~/.claude/settings.json`; it shows its own texts in that language too (Spanish or English). To set another one for a single project, use `.claude/settings.json`:
 
 ```json
 { "env": { "SKUIZOPS_LANG": "en" } }

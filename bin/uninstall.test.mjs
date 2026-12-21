@@ -10,6 +10,8 @@ import { trustFile } from "../plugins/skuizops/scripts/scope.mjs";
 import { DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { pluginElsewhere, removeDenyRules, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
 import { setDenyRules, setOutputStyle } from "./setup.mjs";
+import { setLang } from "./lang.mjs";
+import * as terminal from "./ui.mjs";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "skuizops-un-")));
 const repo = () => {
@@ -188,6 +190,12 @@ describe("removeMarketplaceEntry", () => {
     removeMarketplaceEntry(home);
     assert.deepEqual(read(home), { theme: "dark" });
   });
+  it("removes the language too, and keeps the user's other variables", () => {
+    const home = tmp();
+    settingsOf(home, JSON.stringify({ env: { A: "1", SKUIZOPS_LANG: "es" } }));
+    assert.equal(removeMarketplaceEntry(home).status, "ok");
+    assert.deepEqual(read(home), { env: { A: "1" } });
+  });
   it("fails on invalid JSON without writing", () => {
     const home = tmp();
     settingsOf(home, "{x");
@@ -308,7 +316,7 @@ describe("uninstall end to end", () => {
       }
     };
     const ui = { step, out: (s) => lines.push(s), MARK: { ok: "ok", fail: "fail" }, dim: (s) => s };
-    const go = (opts) => uninstall(ui, { cwd: root, home, env: { HOME: home }, exec, ...opts });
+    const go = (opts, shown = ui) => uninstall(shown, { cwd: root, home, env: { HOME: home }, exec, ...opts });
     return { root, home, trust, calls, lines, go, plugins };
   };
   const mutating = (calls) => calls.filter((c) => /uninstall|remove/.test(c));
@@ -349,6 +357,23 @@ describe("uninstall end to end", () => {
     assert.ok(!calls.includes("plugin marketplace remove juicebar"));
     assert.deepEqual(read(home).extraKnownMarketplaces, { juicebar: { a: 1 }, other: { x: 1 } });
     assert.ok(!lines.some((l) => /fail/.test(l)));
+  });
+  it("says everything in Spanish when that is the language", async () => {
+    const { root, go } = setup();
+    settingsOf(join(root, "Game"), JSON.stringify({ agent: "skuizops:lemon", outputStyle: "brief" }));
+    const shown = [];
+    const print = terminal.io.print;
+    terminal.io.print = (s) => shown.push(s);
+    setLang("es");
+    try {
+      assert.equal(await go({ cwd: join(root, "Game"), isTTY: true, ask: async () => "s" }, terminal), 0);
+    } finally {
+      terminal.io.print = print;
+      setLang("en");
+    }
+    const english = shown.join("\n").split("\n").filter((l) => /\b(the|is|not|your|already|added|removed|kept|missing|rules|still|other|remove|delete|trusted|done|restart)\b/i.test(l.replace(/claude plugin marketplace remove \S+|codex plugin (marketplace )?remove \S+|\S*[/.]\S*/g, "")));
+    assert.deepEqual(english, []);
+    assert.ok(shown.join("\n").includes("Reinicia las sesiones de Claude abiertas."));
   });
   it("run from a subfolder: also removes lemon and the output style there, and lists them in the plan", async () => {
     const { root, lines, go } = setup();

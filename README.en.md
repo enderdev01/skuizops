@@ -54,17 +54,24 @@ One command, inside your project:
 npx github:enderdev01/skuizops
 ```
 
-That is all. The command:
+The first time it asks for the language, Spanish or English: the installer's, and the one the agents write to you in. It is saved as `SKUIZOPS_LANG` in `~/.claude/settings.json` and can be changed from the menu.
 
-- installs or updates the marketplace and the plugin, for this project only (`--scope project`, never for your whole user);
+Then it opens a menu with the state of the project and offers only what is needed: install, update or repair, check the setup, protect the branches on GitHub, add the skills you do not have, and uninstall. To go straight there without the menu: `npx github:enderdev01/skuizops update`. In a pipe or in CI there is no menu and no question.
+
+When it installs or updates, every question comes first and then it works without stopping:
+
+- installs or updates the marketplace and the plugin, for this project only (`--scope project`, never for your whole user). When your marketplace is a local folder with an old version, it offers to move it to GitHub: new versions never arrive from a folder;
 - turns on auto-update: new versions install on their own when Claude Code starts (an explicit `false` is kept);
 - installs the git hooks (if you edited one, it keeps a `.local-<date>` copy before replacing it);
 - marks the project as trusted and sets `lemon` as the default agent (without overwriting your settings);
 - writes deny rules into `.claude/settings.json`, after yours: secrets, discarding uncommitted work, skipping the git hooks, publishing;
+- adds `"$defaults"` to the `autoMode` lists of `~/.claude/settings.json` that lack it: without it your entries replace Claude Code's own instead of adding to them;
+- when you are an admin of the repo and its branches are not protected (or have an old ruleset), offers to apply the ruleset on GitHub. Whether the repo is public or private does not change;
+- on the first install, offers the recommended third-party skills you do not have, with one yes/no. It counts the ones you have for your user or in the project, and asks nothing when none is missing;
 - when `codex` is installed, sets skuizops up for Codex too (see [Codex](#codex));
-- relaunches Claude Code with a welcome.
+- says it is ready to use, or what is left to fix, and opens a new Claude Code session, already with `lemon`. It sends no message, so it uses none of your plan. Your last session is still in `claude --continue`.
 
-To update, run the same command again.
+To update, run the same command again. With `"prefersReducedMotion": true` in `~/.claude/settings.json`, or with `NO_COLOR`, there is no animation.
 
 ## Uninstall
 
@@ -74,15 +81,15 @@ Inside your project:
 npx github:enderdev01/skuizops uninstall
 ```
 
-It prints what it will remove and asks one `Uninstall skuizops? [y/N]`. Without an interactive terminal or without a yes, it changes nothing. It removes:
+It is in the menu too. It prints what it will remove and asks one `Uninstall skuizops? [y/N]`. Without an interactive terminal or without a yes, it changes nothing. It removes:
 
 - the git hooks and guards it installed (a file you edited is kept) and `core.hooksPath` when it points to `.githooks` and nothing is left there;
 - the project from the trust list (other trusted projects are listed: run the uninstall in each one);
 - `agent` (if it is `skuizops:lemon`) and `outputStyle` (if it is `brief`) from `.claude/settings.json`, and an unedited `.claude/output-styles/brief.md`;
-- the marketplace entry in `~/.claude/settings.json`, the plugin and the marketplace;
+- the marketplace entry and the language (`SKUIZOPS_LANG`) in `~/.claude/settings.json`, the plugin and the marketplace;
 - what it added for Codex: the agents `~/.codex/agents/skuizops-*.toml`, the lemon block in `.codex/config.toml`, the trust entry in `~/.codex/config.toml` and, when `codex` is installed, the Codex plugin and marketplace.
 
-It leaves alone the third-party skills (ponytail, engram, unslop, stageshow), Playwright, and your `.claude/verification` and `scripts/control.mjs`. Restart open Claude sessions afterwards.
+It leaves alone the third-party skills (ponytail, engram, unslop, stageshow), Playwright, your `.claude/verification` and `scripts/control.mjs`, the `"$defaults"` of your `autoMode` lists, and the GitHub ruleset (delete it in Settings > Rules). Restart open Claude sessions afterwards.
 
 <details>
 <summary>Manual install</summary>
