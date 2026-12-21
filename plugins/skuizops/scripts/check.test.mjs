@@ -189,6 +189,17 @@ describe("check", () => {
     }
   });
 
+  it("the installer's check fails a plugin older than the installer, in this project and not in another", () => {
+    const s = sandbox();
+    const install = (...entries) => writeFileSync(join(s.home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "skuizops@juicebar": entries } }));
+    const row = () => check({ project: s.project, home: s.home, env: { HOME: s.home }, latest: "2.0.0" }).find((r) => r.name === "plugin");
+    const [here, elsewhere] = [{ scope: "project", projectPath: s.project }, { scope: "project", projectPath: "/elsewhere" }];
+    install({ ...elsewhere, version: "2.0.0" }, { ...here, version: "1.4.1" });
+    assert.match(row().text, /v1\.4\.1 is installed here, v2\.0\.0 is out/);
+    install({ ...elsewhere, version: "1.4.1" }, { ...here, version: "2.0.0" });
+    assert.equal(row().status, "ok");
+  });
+
   it("accepts identical hooks installed by another plugin version, and shows one plugin version", () => {
     const s = sandbox();
     const manifest = join(s.project, ".githooks", ".skuizops.json");

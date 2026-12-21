@@ -1,34 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, hasUserPlugin, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, pluginVersion, recommendedSkills, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
+import { firstErrorLine, hasPlaywright, hasUserPlugin, hasWebUi, install, installRecommended, keepAutoModeDefaults, look, menuView, missingSkills, offerRecommended, pickMarketplaceAction, pickPluginAction, place, playwrightInstallCommand, pluginHere, pluginVersion, recommendedSkills, savedLang, saveLang, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, staleFolder, useGithub, VERSION } from "./setup.mjs";
+import { setLang } from "./lang.mjs";
+import { io } from "./ui.mjs";
 import { addedTo, DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
-
-describe("encodeProjectDir", () => {
-  it("replaces every non-alphanumeric character with a dash", () => {
-    assert.equal(encodeProjectDir("/Users/a/DEV/factory-marketplace"), "-Users-a-DEV-factory-marketplace");
-    assert.equal(encodeProjectDir("/a b/c.d_e"), "-a-b-c-d-e");
-  });
-});
-
-describe("welcomePrompt", () => {
-  it("says installed", () => assert.match(welcomePrompt({ oldVersion: null, newVersion: "0.11.0" }), /was just installed v0\.11\.0 in this project/));
-  it("says updated", () => assert.match(welcomePrompt({ oldVersion: "0.10.2", newVersion: "0.11.0" }), /updated from v0\.10\.2 to v0\.11\.0/));
-  it("says up to date", () => assert.match(welcomePrompt({ oldVersion: "0.11.0", newVersion: "0.11.0" }), /confirmed up to date at v0\.11\.0/));
-  it("lists backups only when there are some", () => {
-    assert.ok(!welcomePrompt({ oldVersion: null, newVersion: "1" }).includes("backed up"));
-    assert.match(welcomePrompt({ oldVersion: "1", newVersion: "2", backups: ["/p/.githooks/pre-commit.local-1", "/p/x.local-2"] }), /backed up before being replaced: \/p\/\.githooks\/pre-commit\.local-1, \/p\/x\.local-2\./);
-  });
-  it("lists what the setup configured and says lemon applies to new sessions", () => {
-    assert.ok(!welcomePrompt({ oldVersion: null, newVersion: "1" }).includes("NEW sessions"));
-    const p = welcomePrompt({ oldVersion: null, newVersion: "1", configured: ["trusted the project", "installed Playwright and Chromium"] });
-    assert.match(p, /also did this: trusted the project; installed Playwright and Chromium\./);
-    assert.match(p, /NEW sessions/);
-  });
-  it("always forbids running commands", () => assert.match(welcomePrompt({ oldVersion: null, newVersion: "1" }), /Do not run any command\.$/));
-});
 
 describe("add vs update", () => {
   it("marketplace", () => {
@@ -48,19 +27,6 @@ describe("add vs update", () => {
     assert.equal(pluginVersion([at("user")], here), null);
     assert.equal(hasUserPlugin([at("project", here)]), false);
     assert.equal(hasUserPlugin([at("project", here), at("user")]), true);
-  });
-});
-
-describe("hasSession", () => {
-  it("is true only when the project folder holds a .jsonl", () => {
-    const home = mkdtempSync(join(tmpdir(), "setup-home-"));
-    const project = realpathSync(mkdtempSync(join(tmpdir(), "setup-proj-")));
-    assert.equal(hasSession(project, home), false);
-    const dir = join(home, ".claude", "projects", encodeProjectDir(project));
-    mkdirSync(dir, { recursive: true });
-    assert.equal(hasSession(project, home), false);
-    writeFileSync(join(dir, "abc.jsonl"), "{}");
-    assert.equal(hasSession(project, home), true);
   });
 });
 
@@ -236,15 +202,6 @@ describe("Playwright detection", () => {
   });
 });
 
-describe("welcomePrompt usage warning", () => {
-  it("warns about plan usage and requires an explicit yes before create-verification-skill", () => {
-    const p = welcomePrompt({ oldVersion: null, newVersion: "1" });
-    assert.match(p, /create-verification-skill skill, and say that running it uses the user's plan usage/);
-    assert.match(p, /depends on the project size and the plan/);
-    assert.match(p, /only after an explicit yes/);
-  });
-});
-
 describe("recommended skills", () => {
   const names = (webUi) => recommendedSkills(webUi).map((s) => s.name);
   const fake = (plugins = [], { failOn, tamper } = {}) => {
@@ -265,32 +222,56 @@ describe("recommended skills", () => {
     return { exec, calls };
   };
   const dirs = () => ({ home: mkdtempSync(join(tmpdir(), "rec-home-")), project: mkdtempSync(join(tmpdir(), "rec-proj-")) });
-  const all = [{ id: "ponytail@ponytail" }, { id: "engram@engram" }];
+  const only = (...picked) => recommendedSkills(true).filter((s) => picked.includes(s.name));
+  const has = (...found) => (cmd) => found.includes(cmd);
 
   it("offers ponytail and engram, plus unslop and stageshow with a web UI", () => {
     assert.deepEqual(names(false), ["ponytail", "engram"]);
     assert.deepEqual(names(true), ["ponytail", "engram", "unslop", "stageshow"]);
   });
-  it("installs nothing without TTY or without an explicit yes", async () => {
-    for (const [isTTY, answer] of [[false, "y"], [true, ""], [true, "no"], [true, "maybe"]]) {
-      const { exec, calls } = fake();
-      const r = await offerRecommended({ webUi: true, isTTY, ask: async () => answer, say() {}, exec, ...dirs(), hasBrew: true });
-      assert.equal(r.status, "skip");
-      assert.deepEqual(calls, []);
-    }
+  it("asks for the missing ones only, and says yes only on an explicit yes", async () => {
+    const questions = [];
+    const offer = (skills, isTTY, answer) => offerRecommended({ skills, isTTY, ask: async (q) => (questions.push(q), answer), say() {} });
+    for (const [isTTY, answer] of [[false, "y"], [true, ""], [true, "no"], [true, "maybe"]]) assert.equal(await offer(only("unslop"), isTTY, answer), false);
+    assert.equal(await offer(only("unslop"), true, "y"), true);
+    assert.match(questions.at(-1), /Install unslop\?/);
+    questions.length = 0;
+    assert.equal(await offer([], true, "y"), false);
+    assert.deepEqual(questions, [], "nothing is missing, so nothing is asked");
   });
-  it("installs all four after a yes, with the user-scope commands", async () => {
+  it("counts a skill as installed however Claude Code loads it, for the user or in this project", () => {
+    const missing = (setup, plugins = []) => {
+      const d = dirs();
+      setup?.(d);
+      return missingSkills({ webUi: true, plugins, home: d.home, dirs: [d.project] }).map((s) => s.name);
+    };
+    const skill = (base, name) => mkdirSync(join(base, ".claude", "skills", name), { recursive: true });
+    const json = (file, value) => writeFileSync(file, JSON.stringify(value));
+    assert.deepEqual(missing(), ["ponytail", "engram", "unslop", "stageshow"]);
+    assert.deepEqual(missing(null, [{ id: "ponytail@ponytail", scope: "user" }, { id: "engram@another-marketplace", scope: "user" }]), ["unslop", "stageshow"]);
+    assert.deepEqual(missing((d) => (skill(d.home, "ponytail"), skill(d.project, "unslop"))), ["engram", "stageshow"]);
+    assert.deepEqual(missing((d) => json(join(d.home, ".claude.json"), { mcpServers: { engram: {} } })), ["ponytail", "unslop", "stageshow"]);
+    assert.deepEqual(missing((d) => json(join(d.project, ".mcp.json"), { mcpServers: { engram: {} } })), ["ponytail", "unslop", "stageshow"]);
+    const localMcp = (path) => (d) => json(join(d.home, ".claude.json"), { projects: { [path ?? d.project]: { mcpServers: { engram: {} } } } });
+    assert.deepEqual(missing(localMcp()), ["ponytail", "unslop", "stageshow"], "claude mcp add, local scope");
+    assert.ok(missing(localMcp("/elsewhere")).includes("engram"));
+    assert.ok(missing(null, [{ id: "ponytail@ponytail", scope: "project", projectPath: "/elsewhere" }]).includes("ponytail"), "another project's install does not count");
+  });
+  it("installs the given ones with the user-scope commands", async () => {
     const { exec, calls } = fake();
     const d = dirs();
-    const said = [];
-    const r = await offerRecommended({ webUi: true, isTTY: true, ask: async () => "y", say: (s) => said.push(s), exec, ...d, hasBrew: true });
-    assert.deepEqual(r.installed, ["ponytail", "engram", "unslop", "stageshow"]);
+    const r = await installRecommended({ skills: recommendedSkills(true), exec, home: d.home, has: has("brew") });
+    assert.deepEqual(r.map((x) => x.status), Array(4).fill("ok"));
     assert.ok(calls.includes("claude plugin install ponytail@ponytail"));
     assert.ok(calls.includes("brew install gentleman-programming/tap/engram") && calls.includes("engram setup claude-code"));
     assert.ok(calls.includes("npx skills add benjitaylor/skills --skill stageshow -g -a claude-code -y"));
     assert.equal(readFileSync(join(d.home, ".claude", "skills", "unslop", "SKILL.md"), "utf8"), "s");
     assert.equal(readFileSync(join(d.home, ".claude", "skills", "unslop", "LICENSE"), "utf8"), "CC BY 4.0");
-    assert.ok(said.some((l) => l.includes("plan usage")));
+  });
+  it("does not install the engram binary again, only connects it", async () => {
+    const { exec, calls } = fake();
+    await installRecommended({ skills: only("engram"), exec, home: dirs().home, has: has("engram") });
+    assert.deepEqual(calls, ["engram setup claude-code"]);
   });
   it("copies nothing from an unslop repo that holds a symlink or lacks its LICENSE", async () => {
     const outside = mkdtempSync(join(tmpdir(), "rec-outside-"));
@@ -308,8 +289,8 @@ describe("recommended skills", () => {
     };
     for (const [name, tamper] of Object.entries(tampers)) {
       const d = dirs();
-      const r = await installRecommended({ webUi: true, exec: fake(all, { tamper }).exec, ...d, hasBrew: true });
-      assert.equal(r.find((x) => x.name === "unslop").status, "fail", name);
+      const [r] = await installRecommended({ skills: only("unslop"), exec: fake([], { tamper }).exec, home: d.home });
+      assert.equal(r.status, "fail", name);
       assert.equal(existsSync(join(d.home, ".claude", "skills", "unslop")), false, name);
       assert.deepEqual(readdirSync(outside), [], name);
     }
@@ -318,28 +299,20 @@ describe("recommended skills", () => {
     const d = dirs();
     mkdirSync(join(d.home, ".claude", "skills"), { recursive: true });
     symlinkSync(join(d.home, "gone"), join(d.home, ".claude", "skills", "unslop"));
-    const r = await installRecommended({ webUi: true, exec: fake(all).exec, ...d, hasBrew: true });
-    assert.deepEqual(r.map((x) => [x.name, x.status]).slice(2), [["unslop", "fail"], ["stageshow", "ok"]]);
+    const r = await installRecommended({ skills: only("unslop", "stageshow"), exec: fake().exec, home: d.home });
+    assert.deepEqual(r.map((x) => [x.name, x.status]), [["unslop", "fail"], ["stageshow", "ok"]]);
     assert.equal(existsSync(join(d.home, "gone")), false);
-  });
-  it("detects each one as installed from its marker and runs no install on a second pass", async () => {
-    const d = dirs();
-    for (const base of [d.home, d.project]) mkdirSync(join(base, ".claude", "skills", base === d.home ? "unslop" : "stageshow"), { recursive: true });
-    const { exec, calls } = fake(all);
-    const r = await installRecommended({ webUi: true, exec, ...d, hasBrew: true });
-    assert.deepEqual(r.map((x) => x.text), Array(4).fill("already installed"));
-    assert.deepEqual(calls, []);
   });
   it("reports a failing install by name and keeps going", async () => {
     const { exec, calls } = fake([], { failOn: "ponytail@ponytail" });
-    const r = await installRecommended({ webUi: false, exec, ...dirs(), hasBrew: true });
+    const r = await installRecommended({ skills: only("ponytail", "engram"), exec, home: dirs().home, has: has("brew") });
     assert.deepEqual(r.map((x) => [x.name, x.status]), [["ponytail", "fail"], ["engram", "ok"]]);
     assert.equal(r[0].text, "npm error boom");
     assert.ok(calls.includes("engram setup claude-code"));
   });
   it("does not install engram without brew and shows the command", async () => {
     const { exec, calls } = fake();
-    const r = await installRecommended({ webUi: false, exec, ...dirs(), hasBrew: false });
+    const r = await installRecommended({ skills: only("ponytail", "engram"), exec, home: dirs().home, has: has() });
     assert.equal(r[1].status, "skip");
     assert.match(r[1].text, /brew install gentleman-programming\/tap\/engram.*docs\/INSTALLATION\.md/);
     assert.ok(!calls.some((c) => c.includes("engram") && !c.includes("ponytail")));
@@ -384,5 +357,279 @@ describe("setOutputStyle", () => {
     assert.equal(setOutputStyle(root, h, source).status, "fail");
     assert.equal(readFileSync(file, "utf8"), "{nope");
     assert.equal(existsSync(join(root, ".claude", "output-styles")), false);
+  });
+});
+
+const settingsIn = (home, value) => {
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  if (value !== undefined) writeFileSync(join(home, ".claude", "settings.json"), typeof value === "string" ? value : JSON.stringify(value));
+  return () => JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
+};
+const tmp = (name) => realpathSync(mkdtempSync(join(tmpdir(), name)));
+
+describe("keepAutoModeDefaults", () => {
+  it("adds $defaults first in each list that lacks it, keeps the user's entries, and does nothing the second time", () => {
+    const home = tmp("am-");
+    const read = settingsIn(home, { model: "x", autoMode: { environment: ["mine"], soft_deny: ["$defaults", "a"], allow: [], note: "n" } });
+    assert.match(keepAutoModeDefaults(home).message, /autoMode\.environment, autoMode\.allow$/);
+    assert.deepEqual(read(), { model: "x", autoMode: { environment: ["$defaults", "mine"], soft_deny: ["$defaults", "a"], allow: ["$defaults"], note: "n" } });
+    assert.equal(keepAutoModeDefaults(home).status, "skip");
+  });
+  it("writes nothing when the user sets no list, and never overwrites invalid JSON", () => {
+    const home = tmp("am-");
+    assert.equal(keepAutoModeDefaults(home).status, "skip");
+    assert.equal(existsSync(join(home, ".claude", "settings.json")), false);
+    settingsIn(home, "{ nope");
+    assert.equal(keepAutoModeDefaults(home).status, "fail");
+    assert.equal(readFileSync(join(home, ".claude", "settings.json"), "utf8"), "{ nope");
+  });
+});
+
+describe("language", () => {
+  it("is null until chosen, then comes from the user's settings, where the other keys stay", () => {
+    const home = tmp("lang-");
+    assert.equal(savedLang(home), null);
+    const read = settingsIn(home, { model: "x", env: { A: "1" } });
+    assert.equal(savedLang(home), null);
+    saveLang(home, "es");
+    assert.deepEqual(read(), { model: "x", env: { A: "1", SKUIZOPS_LANG: "es" } });
+    assert.equal(savedLang(home), "es");
+    assert.equal(savedLang(home, { SKUIZOPS_LANG: "en" }), "en");
+  });
+  it("never overwrites invalid JSON or an env that is not an object", () => {
+    for (const text of ["{ nope", '{"env":"oops"}']) {
+      const home = tmp("lang-");
+      settingsIn(home, text);
+      saveLang(home, "es");
+      assert.equal(readFileSync(join(home, ".claude", "settings.json"), "utf8"), text);
+    }
+  });
+});
+
+describe("user settings kept in a dotfiles repo", () => {
+  it("writes through the link and keeps the permissions", () => {
+    const [home, dotfiles] = [tmp("link-"), tmp("dotfiles-")];
+    mkdirSync(join(home, ".claude"));
+    const target = join(dotfiles, "settings.json");
+    writeFileSync(target, '{"autoMode":{"allow":["mine"]}}', { mode: 0o600 });
+    symlinkSync(target, join(home, ".claude", "settings.json"));
+    assert.equal(keepAutoModeDefaults(home).status, "ok");
+    assert.ok(lstatSync(join(home, ".claude", "settings.json")).isSymbolicLink());
+    assert.deepEqual(JSON.parse(readFileSync(target, "utf8")).autoMode.allow, ["$defaults", "mine"]);
+    assert.equal(lstatSync(target).mode & 0o777, 0o600);
+  });
+  it("a broken link is an error, and stays as it is", async () => {
+    const home = tmp("link-");
+    mkdirSync(join(home, ".claude"));
+    const link = join(home, ".claude", "settings.json");
+    symlinkSync(join(home, "not-mounted", "settings.json"), link);
+    assert.equal(keepAutoModeDefaults(home).status, "fail");
+    assert.equal(setAutoUpdate(home).status, "fail");
+    await assert.rejects(useGithub(home, async () => assert.fail("no add")), /broken link/);
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.equal(existsSync(join(home, "not-mounted")), false);
+  });
+});
+
+describe("marketplace from a local folder", () => {
+  const folder = (version) => {
+    const dir = tmp("mkt-");
+    mkdirSync(join(dir, "plugins", "skuizops", ".claude-plugin"), { recursive: true });
+    if (version) writeFileSync(join(dir, "plugins", "skuizops", ".claude-plugin", "plugin.json"), JSON.stringify({ version }));
+    return dir;
+  };
+  const entry = (path) => [{ name: "juicebar", source: "directory", path }];
+  it("is stale only when the folder holds an older version", () => {
+    const [old, same, empty] = [folder("1.4.1"), folder("1.5.0"), folder()];
+    assert.deepEqual(staleFolder(entry(old), "1.5.0"), { path: old, version: "1.4.1" });
+    assert.equal(staleFolder(entry(same), "1.5.0"), null);
+    assert.deepEqual(staleFolder(entry(empty), "1.5.0"), { path: empty, version: null });
+    assert.equal(staleFolder([{ name: "juicebar", source: "github", repo: "enderdev01/skuizops" }], "1.5.0"), null);
+    assert.equal(staleFolder([], "1.5.0"), null);
+  });
+  const local = { source: { source: "directory", path: "/old" }, autoUpdate: true };
+  it("moves to GitHub: the settings entry changes before the add, and the other keys stay", async () => {
+    const home = tmp("mkt-home-");
+    const read = settingsIn(home, { model: "x", extraKnownMarketplaces: { other: 1, juicebar: local } });
+    let atAdd;
+    await useGithub(home, async (cmd, args) => (atAdd = [cmd, ...args, read().extraKnownMarketplaces.juicebar.source.source].join(" ")));
+    assert.equal(atAdd, "claude plugin marketplace add enderdev01/skuizops github");
+    assert.deepEqual(read(), { model: "x", extraKnownMarketplaces: { other: 1, juicebar: { source: { source: "github", repo: "enderdev01/skuizops" }, autoUpdate: true } } });
+  });
+  it("puts the entry back when the add fails", async () => {
+    const offline = async () => Promise.reject(new Error("offline"));
+    for (const before of [{ extraKnownMarketplaces: { juicebar: local } }, { extraKnownMarketplaces: {} }, { model: "x" }, {}]) {
+      const home = tmp("mkt-home-");
+      const read = settingsIn(home, before);
+      await assert.rejects(useGithub(home, offline), /offline/);
+      assert.deepEqual(read(), before);
+    }
+    const home = tmp("mkt-home-");
+    await assert.rejects(useGithub(home, offline), /offline/);
+    assert.equal(existsSync(join(home, ".claude", "settings.json")), false, "no file before, no file after");
+  });
+});
+
+describe("menuView", () => {
+  const state = { installed: "1.5.0", github: { state: "ok", repo: "o/r" }, missing: [], failing: [] };
+  const view = (over) => menuView({ ...state, ...over }, "/p", "1.5.0");
+  const values = (over) => view(over).items.map((i) => i.value);
+  const text = (over) => view(over).status.map((l) => l.map(([, s]) => s).join("")).join("\n");
+  it("offers only what this project needs", () => {
+    assert.deepEqual(values(), ["install", "check", "uninstall", "lang", "exit"]);
+    assert.deepEqual(values({ installed: null }), ["install", "check", "lang", "exit"]);
+    assert.deepEqual(values({ github: { state: "outdated", repo: "o/r" }, missing: [{ name: "unslop" }] }), ["install", "check", "github", "skills", "uninstall", "lang", "exit"]);
+    assert.deepEqual(values({ github: { state: "none", why: "w" } }), ["install", "check", "uninstall", "lang", "exit"]);
+  });
+  it("names the first entry after what it will do", () => {
+    const first = (over) => view(over).items[0].label;
+    assert.equal(first({ installed: null }), "Install v1.5.0");
+    assert.equal(first({ installed: "1.4.1", failing: ["plugin"] }), "Update to v1.5.0");
+    assert.equal(first({ failing: ["trusted project"] }), "Repair the setup");
+    assert.equal(first(), "Run the setup again");
+  });
+  it("says what is wrong", () => {
+    assert.match(text({ installed: "1.4.1", failing: ["plugin", "deny rules"], github: { state: "missing" } }), /v1\.4\.1, v1\.5\.0 is out\nSetup +1 to fix: deny rules\nGitHub +branches not protected/);
+    assert.match(text({ github: { state: "none", why: "needs gh" } }), /GitHub +needs gh/);
+  });
+});
+
+// The whole flow on a throwaway repo and home, with claude, gh and codex faked: nothing of this machine is touched.
+describe("install", () => {
+  const machine = ({ from = VERSION, folder = null, interactive = false, answers = {}, github = "ok", settings = {}, plugins = [] } = {}) => {
+    const home = tmp("flow-home-");
+    const project = tmp("flow-proj-");
+    execFileSync("git", ["init", "-q", project]);
+    const read = settingsIn(home, settings);
+    const calls = [];
+    const asked = [];
+    let installed = from;
+    let source = folder ? { name: "juicebar", source: "directory", path: folder } : { name: "juicebar", source: "github" };
+    const exec = async (cmd, args, opts = {}) => {
+      const text = [cmd, ...args].join(" ");
+      if (cmd === "git") return { stdout: execFileSync("git", args, { encoding: "utf8", cwd: opts.cwd }) };
+      if (cmd === "codex") throw new Error("no codex");
+      if (text === "claude plugin list --json") return { stdout: JSON.stringify([...plugins, ...(installed ? [{ id: "skuizops@juicebar", scope: "project", projectPath: project, version: installed }] : [])]) };
+      if (text === "claude plugin marketplace list --json") return { stdout: JSON.stringify([source]) };
+      calls.push(text);
+      if (text.startsWith("claude plugin marketplace add")) source = { name: "juicebar", source: "github" };
+      if (/^claude plugin (update|install) skuizops/.test(text) && source.source === "github") installed = VERSION;
+      return { stdout: "" };
+    };
+    const gh = async (cmd, args) => {
+      const text = [cmd, ...args].join(" ");
+      if (cmd === "git") return { stdout: "" };
+      if (text.startsWith("gh repo view")) return { stdout: JSON.stringify({ nameWithOwner: "o/r", viewerPermission: github === "ok" ? "READ" : "ADMIN" }) };
+      if (args.includes("-X")) calls.push(text);
+      return { stdout: "[]" };
+    };
+    const ask = async (question) => {
+      asked.push(question.trim());
+      return Object.entries(answers).find(([key]) => question.includes(key))?.[1] ?? "";
+    };
+    return { home, project, read, calls, asked, m: { home, env: {}, exec, github: gh, watch: async () => {}, open: async (args) => (calls.push(["open claude", ...args].join(" ")), 0), ask, interactive } };
+  };
+  const go = async (f) => {
+    const printed = [];
+    const print = io.print;
+    io.print = (s) => printed.push(s);
+    try {
+      const here = await place(f.project, f.m);
+      const state = await look(here, f.m);
+      return { state, code: await install(here, state, f.m), text: printed.join("\n") };
+    } finally {
+      io.print = print;
+    }
+  };
+  const oldFolder = () => {
+    const dir = tmp("flow-mkt-");
+    mkdirSync(join(dir, "plugins", "skuizops", ".claude-plugin"), { recursive: true });
+    writeFileSync(join(dir, "plugins", "skuizops", ".claude-plugin", "plugin.json"), '{"version":"1.0.0"}');
+    return dir;
+  };
+
+  it("does in one run what the check asked the human to do by hand", async () => {
+    const f = machine({ from: null, settings: { autoMode: { environment: ["mine"] } } });
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.deepEqual(f.read().autoMode.environment, ["$defaults", "mine"]);
+    const project = JSON.parse(readFileSync(join(f.project, ".claude", "settings.json"), "utf8"));
+    assert.equal(project.agent, "skuizops:lemon");
+    assert.ok(DENY.every((rule) => project.permissions.deny.includes(rule)));
+    assert.ok(existsSync(join(f.project, ".githooks", "pre-commit")));
+    assert.equal(readFileSync(join(f.home, ".config", "skuizops", "trusted-projects"), "utf8").trim(), f.project);
+    assert.match(text, /✓ auto mode defaults/);
+    assert.match(text, /✓ trusted project/);
+  });
+
+  it("ends by saying it is ready, and opens Claude without a message that would cost usage or ask anything", async () => {
+    const f = machine({ from: null, interactive: true });
+    const { text } = await go(f);
+    assert.equal(f.calls.at(-1), "open claude");
+    assert.ok(text.includes(`skuizops v${VERSION} is ready to use in this project`) || /is installed\. Still to fix: /.test(text), text);
+  });
+
+  it("says everything in Spanish when that is the language", async () => {
+    setLang("es");
+    try {
+      const { code, text } = await go(machine({ from: null, interactive: true, github: "missing", settings: { autoMode: { allow: ["mine"] } }, answers: { "Protect them": "s", Install: "s" } }));
+      assert.equal(code, 0, text);
+      const english = text.split("\n").filter((l) => /\b(the|is|not|your|already|added|updated|installed|kept|missing|rules|run|ready|new|with|up to date|trusted)\b/i.test(l.replace(/\(MIT\):.*|\S*[/.]\S*|git (switch|add|commit) .*/g, "")));
+      assert.deepEqual(english, []);
+      assert.match(text, /skuizops v\S+ está (listo para usar|instalado)/);
+    } finally {
+      setLang("en");
+    }
+  });
+
+  it("asks nothing and changes nothing on GitHub without a terminal", async () => {
+    const f = machine({ github: "missing" });
+    await go(f);
+    assert.deepEqual(f.asked, []);
+    assert.ok(!f.calls.some((c) => c.startsWith("gh") || c.startsWith("open")), f.calls.join("\n"));
+  });
+
+  it("a stale local folder: moves to GitHub on Enter, and the new version arrives", async () => {
+    const f = machine({ from: "1.0.0", folder: oldFolder(), interactive: true });
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.deepEqual(f.asked, ["Get it from GitHub instead? [Y/n]"]);
+    assert.ok(f.calls.includes("claude plugin marketplace add enderdev01/skuizops"));
+    assert.ok(text.includes(`v1.0.0 → v${VERSION}`), text);
+  });
+
+  it("a stale local folder that stays is an error, never a quiet \"up to date\"", async () => {
+    for (const interactive of [true, false]) {
+      const f = machine({ from: "1.0.0", folder: oldFolder(), interactive, answers: { "from GitHub": "n" } });
+      const { code, text } = await go(f);
+      assert.equal(code, 1);
+      assert.match(text, /still v1\.0\.0.*the marketplace is the folder/);
+      assert.ok(!f.calls.some((c) => c.includes("marketplace add")));
+    }
+  });
+
+  it("protects the branches only after a yes", async () => {
+    for (const [answer, sent] of [["", 0], ["y", 1]]) {
+      const f = machine({ interactive: true, github: "missing", answers: { "Protect them": answer } });
+      const { state } = await go(f);
+      assert.equal(state.github.state, "missing");
+      assert.equal(f.calls.filter((c) => c.startsWith("gh api -X POST repos/o/r/rulesets")).length, sent);
+      assert.ok(!f.calls.some((c) => c.includes("visibility")));
+    }
+  });
+
+  it("does not ask about skills the user already has", async () => {
+    const f = machine({ from: null, interactive: true, plugins: [{ id: "ponytail@ponytail", scope: "user" }, { id: "engram@engram", scope: "user" }] });
+    await go(f);
+    assert.deepEqual(f.asked, []);
+  });
+
+  it("offers the missing skills on the first install, not again on an update", async () => {
+    const first = machine({ from: null, interactive: true });
+    await go(first);
+    assert.deepEqual(first.asked, ["Install ponytail, engram? [y/N]"]);
+    const later = machine({ interactive: true });
+    await go(later);
+    assert.deepEqual(later.asked, []);
   });
 });

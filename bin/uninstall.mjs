@@ -1,14 +1,15 @@
 // Reverses the setup: npx github:enderdev01/skuizops uninstall
-// Pure parts are exported and take home/env/exec so tests need no real machine. setup.mjs passes its display helpers in:
-// importing setup.mjs from here would wait on itself, because setup.mjs is still running when it loads this file.
+// Pure parts are exported and take home/env/exec so tests need no real machine. setup.mjs passes the display helpers in.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { uninstallCodex } from "./codex.mjs";
+import { tr } from "./lang.mjs";
+import { saveJson as writeSettings } from "./save-json.mjs";
+import { ask as defaultAsk, isYes } from "./ui.mjs";
 import { addedTo, forgetAdded, withoutDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { fold, real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
@@ -38,11 +39,6 @@ const rmdirIfEmpty = (dir) => {
   try {
     if (!readdirSync(dir).length) rmdirSync(dir);
   } catch {}
-};
-// Write then rename: a crash mid-write must not truncate the user's settings.
-const writeSettings = (file, settings) => {
-  writeFileSync(`${file}.skuizops-tmp`, `${JSON.stringify(settings, null, 2)}\n`);
-  renameSync(`${file}.skuizops-tmp`, file);
 };
 const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -157,15 +153,18 @@ export function removeOutputStyle(root, source = BRIEF) {
   return { status: notes.some((n) => /removed$/.test(n)) ? "ok" : "skip", message: notes.join(", ") || "nothing to remove" };
 }
 
-// Removes extraKnownMarketplaces.juicebar from the user's settings.
+// Removes extraKnownMarketplaces.juicebar and the language of skuizops from the user's settings.
 export function removeMarketplaceEntry(home) {
   const file = join(home, ".claude", "settings.json");
   if (!existsSync(file)) return { status: "skip", message: "no ~/.claude/settings.json" };
   const settings = readSettings(file);
   if (!settings) return { status: "fail", message: "fix ~/.claude/settings.json (invalid JSON) and re-run" };
-  if (!settings.extraKnownMarketplaces?.[MARKETPLACE]) return { status: "skip", message: "no marketplace entry" };
-  delete settings.extraKnownMarketplaces[MARKETPLACE];
-  if (!Object.keys(settings.extraKnownMarketplaces).length) delete settings.extraKnownMarketplaces;
+  const ours = [["extraKnownMarketplaces", MARKETPLACE], ["env", "SKUIZOPS_LANG"]].filter(([group, key]) => settings[group]?.[key]);
+  if (!ours.length) return { status: "skip", message: "no marketplace entry" };
+  for (const [group, key] of ours) {
+    delete settings[group][key];
+    if (!Object.keys(settings[group]).length) delete settings[group];
+  }
   writeSettings(file, settings);
   return { status: "ok", message: "removed" };
 }
@@ -217,29 +216,18 @@ export async function removeMarketplace(exec) {
   }
 }
 
-export const isYes = (answer) => /^(y|yes|s|si|sí)$/i.test(answer.trim());
-
 export const planLines = (project) => [
   `Git hooks: delete the unedited hook and guard files listed in ${project}/.githooks/.skuizops.json, then the manifest, empty folders and core.hooksPath`,
   `Trust: remove ${project} from the trust list`,
   `Project: remove "agent" (if skuizops:lemon) and "outputStyle" (if brief) from ${project}/.claude/settings.json, and the unedited .claude/output-styles/brief.md`,
-  `User: remove extraKnownMarketplaces.${MARKETPLACE} from ~/.claude/settings.json, unless another project still uses skuizops`,
+  `User: remove extraKnownMarketplaces.${MARKETPLACE} and env.SKUIZOPS_LANG from ~/.claude/settings.json, unless another project still uses skuizops`,
   `Claude: claude plugin uninstall ${PLUGIN} for this project (and for your user, if installed there), then claude plugin marketplace remove ${MARKETPLACE} unless another project still uses it`,
   `Codex (only if codex is installed): delete ~/.codex/agents/skuizops-*.toml, the skuizops:lemon block in ${project}/.codex/config.toml, codex plugin remove ${PLUGIN}, codex plugin marketplace remove ${MARKETPLACE}`,
-  "Left alone: ponytail, engram, unslop, stageshow, Playwright, and your .claude/verification and scripts/control.mjs",
+  "Left alone: ponytail, engram, unslop, stageshow, Playwright, your .claude/verification and scripts/control.mjs, the \"$defaults\" of your autoMode lists, and the skuizops-protected ruleset on GitHub",
 ];
 
-const defaultAsk = async (question) => {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await rl.question(question);
-  } finally {
-    rl.close();
-  }
-};
-
-// ui: { step, out, MARK, dim } from setup.mjs. Returns the exit code.
-export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
+// ui: { step, out, MARK, dim, openPanel, closePanel } from ui.mjs; the last two are optional. Returns the exit code.
+export async function uninstall({ step, out, MARK, dim, openPanel, closePanel }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
   let root = null;
   try {
     root = (await exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"])).stdout.trim();
@@ -256,6 +244,7 @@ export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(),
     out("Nothing was changed.");
     return 0;
   }
+  openPanel?.("Uninstalling", sub ? 14 : 11, { drain: true });
   let failed = false;
   const track = (r) => (failed ||= r.status === "fail");
   // Adapts a { status, message } result to what step() shows; a fail throws so step prints the message.
@@ -288,13 +277,14 @@ export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(),
   track(await step("Marketplace setting", async () => (elsewhere ? kept : asStep(removeMarketplaceEntry(home)))));
   track(await step("Marketplace", async () => (elsewhere ? kept : asStep(await removeMarketplace(exec)))));
   track({ status: (await uninstallCodex({ step, out, MARK, dim }, { home, root: project, exec })) ? "fail" : "ok" });
+  await closePanel?.();
   out("");
   if (others.length) {
     out("Other projects are still trusted. Run the uninstall in each to clean their files:");
     for (const o of others) out(dim(`  ${o}`));
   }
-  out("Left alone: ponytail, engram, unslop, stageshow, Playwright, and your .claude/verification and scripts/control.mjs.");
-  out(failed ? `${MARK.fail} Finished with errors` : `${MARK.ok} Done`);
+  out(`${tr(planLines(project).at(-1))}.`);
+  out(`${failed ? MARK.fail : MARK.ok} ${tr(failed ? "Finished with errors" : "Done")}`);
   out("Restart open Claude sessions.");
   return failed ? 1 : 0;
 }

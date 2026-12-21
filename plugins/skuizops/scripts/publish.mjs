@@ -45,6 +45,45 @@ export const rulesetBody = ({ requireVerify = false } = {}) => ({
   ],
 });
 
+// True when `live` holds everything in `want`: GitHub answers with extra keys and defaults of its own.
+const covers = (live, want) => {
+  if (Array.isArray(want)) return Array.isArray(live) && want.every((w) => live.some((l) => covers(l, w)));
+  if (want && typeof want === "object") return Boolean(live) && Object.entries(want).every(([key, value]) => covers(live[key], value));
+  return live === want;
+};
+const trackedFiles = async (exec, cwd) => (await exec("git", ["ls-files"], { cwd })).stdout.split("\n").filter(Boolean);
+const findRuleset = async (exec, cwd, repo) => JSON.parse((await exec("gh", ["api", `repos/${repo}/rulesets`], { cwd })).stdout || "[]").find((r) => r.name === RULESET);
+
+// Whether the branches of this repo are protected on GitHub. Only reads. `cwd` is the repo root.
+// state: "ok"; "missing" or "outdated", which applyRuleset fixes; "none" with `why` when this person cannot set it.
+export async function rulesetState({ exec = realExec, cwd = process.cwd() } = {}) {
+  let info;
+  try {
+    info = JSON.parse((await exec("gh", ["repo", "view", "--json", "nameWithOwner,viewerPermission"], { cwd })).stdout);
+  } catch {
+    return { state: "none", why: "needs gh, logged in, and a GitHub repo" };
+  }
+  const repo = info.nameWithOwner;
+  if (info.viewerPermission !== "ADMIN") return { state: "none", repo, why: `only an admin of ${repo} can set it` };
+  try {
+    const requireVerify = (await trackedFiles(exec, cwd)).includes(VERIFY_WORKFLOW);
+    const found = await findRuleset(exec, cwd, repo);
+    if (!found) return { state: "missing", repo, requireVerify };
+    const live = JSON.parse((await exec("gh", ["api", `repos/${repo}/rulesets/${found.id}`], { cwd })).stdout);
+    return { state: covers(live, rulesetBody({ requireVerify })) ? "ok" : "outdated", repo, requireVerify };
+  } catch (error) {
+    const text = String(error.stderr || error.message).trim().split("\n")[0].replace(/^gh: /, "");
+    return { state: "none", repo, why: /upgrade to github/i.test(text) ? "private repo: rulesets need a paid plan" : text };
+  }
+}
+
+// Creates or updates the ruleset. Changes nothing else: visibility and who may open pull requests are publish()'s.
+export async function applyRuleset({ repo, requireVerify, exec = realExec, cwd = process.cwd() }) {
+  const existing = await findRuleset(exec, cwd, repo);
+  const [method, path] = existing ? ["PUT", `repos/${repo}/rulesets/${existing.id}`] : ["POST", `repos/${repo}/rulesets`];
+  await exec("gh", ["api", "-X", method, path, "--input", "-"], { cwd, input: JSON.stringify(rulesetBody({ requireVerify })) });
+}
+
 export async function publish({ confirm = "", exec = realExec, cwd = process.cwd() } = {}) {
   let info;
   try {
@@ -53,7 +92,7 @@ export async function publish({ confirm = "", exec = realExec, cwd = process.cwd
     throw new Error(`Could not read the repo with gh (is gh installed, logged in, and is this a GitHub repo?): ${error.message}`);
   }
   const repo = info.nameWithOwner;
-  const tracked = (await exec("git", ["ls-files"], { cwd })).stdout.split("\n").filter(Boolean);
+  const tracked = await trackedFiles(exec, cwd);
   const secrets = tracked.filter((f) => SECRET.test(f) && !TEMPLATE.test(f));
   if (secrets.length) throw new Error(`Tracked files look like secrets; nothing was changed. Remove them from git (and rotate them) first:\n${secrets.join("\n")}`);
 
@@ -84,11 +123,7 @@ export async function publish({ confirm = "", exec = realExec, cwd = process.cwd
   await step("Only collaborators can open pull requests", () => exec("gh", ["api", "-X", "PATCH", `repos/${repo}`, "-f", "pull_request_creation_policy=collaborators_only"], { cwd }));
   if (info.visibility?.toUpperCase() === "PUBLIC") done.push("Repo was already public");
   else await step("Repo is public", () => exec("gh", ["repo", "edit", repo, "--visibility", "public", "--accept-visibility-change-consequences"], { cwd }));
-  await step(`Ruleset "${RULESET}"`, async () => {
-    const existing = JSON.parse((await exec("gh", ["api", `repos/${repo}/rulesets`], { cwd })).stdout || "[]").find((r) => r.name === RULESET);
-    const [method, path] = existing ? ["PUT", `repos/${repo}/rulesets/${existing.id}`] : ["POST", `repos/${repo}/rulesets`];
-    await exec("gh", ["api", "-X", method, path, "--input", "-"], { cwd, input: JSON.stringify(rulesetBody({ requireVerify })) });
-  });
+  await step(`Ruleset "${RULESET}"`, () => applyRuleset({ repo, requireVerify, exec, cwd }));
   return [...done.map((d) => `ok: ${d}`), "Anyone can still fork a public repo; only collaborators can push or open pull requests here."].join("\n");
 }
 
