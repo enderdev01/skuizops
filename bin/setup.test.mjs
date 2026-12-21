@@ -700,6 +700,23 @@ describe("install", () => {
     }
   });
 
+  it("prints a command that commits only the setup, whatever the user has staged", async () => {
+    for (const interactive of [true, false]) {
+      const f = machine({ from: null, interactive });
+      const git = onDevelop(f, { [settingsFile]: "{}" });
+      writeFileSync(join(f.project, settingsFile), '{"env":{"A":"mine"}}');
+      writeFileSync(join(f.project, "a.txt"), "mine");
+      git("add", ".");
+      const { text } = await go(f);
+      const hint = text.split("\n").find((l) => l.includes("Commit the setup on a work branch: "));
+      execFileSync("sh", ["-c", hint.trim().replace("Commit the setup on a work branch: ", "")], { stdio: "ignore" });
+      const committed = git("show", "--name-only", "--format=", "HEAD").split("\n");
+      assert.ok(committed.includes(".githooks/pre-commit"), committed.join());
+      assert.ok(!committed.includes(settingsFile) && !committed.includes("a.txt"), committed.join());
+      assert.deepEqual(git("diff", "--cached", "--name-only").split("\n"), [settingsFile, "a.txt"]);
+    }
+  });
+
   it("stages nothing when the commit fails", async () => {
     const f = machine({ from: null, interactive: true });
     const git = onDevelop(f, { [settingsFile]: "{}" });

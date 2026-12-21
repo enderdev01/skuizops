@@ -110,15 +110,17 @@ export function pendingSetup(root, paths) {
   return { specs, current, branch: /^(feat|fix|hotfix)\//.test(current) ? "" : free };
 }
 
-// One-line command to commit those paths, ready to paste in `cwd`; "" when none, or not a git repo.
+// One-line command to commit those paths, ready to paste in `cwd`; "" when none, or not a git repo. The commit names the
+// paths, so what the user has staged stays staged.
 export function commitHint(root, paths, cwd = process.cwd()) {
   try {
     const pending = pendingSetup(root, paths);
     if (!pending) return "";
     const { specs, branch } = pending;
+    const files = specs.map(quote).join(" ");
     const start = branch ? `git switch -c ${branch} && ` : "";
     const cd = real(cwd) === real(root) ? "" : `cd ${quote(root)} && `;
-    return `Commit the setup on a work branch: ${cd}${start}git add ${specs.map(quote).join(" ")} && git commit -m "${SETUP_COMMIT}"`;
+    return `Commit the setup on a work branch: ${cd}${start}git add -N ${files} && git commit -m "${SETUP_COMMIT}" -- ${files}`;
   } catch {
     return "";
   }
