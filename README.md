@@ -320,3 +320,5 @@ node scripts/control.mjs verify
 ```
 
 Los commits van solo en ramas `feat/`, `fix/` o `hotfix/`. Los cambios llegan a las ramas protegidas por pull request.
+
+Si un pull request cambia lo que instalan los usuarios (`bin/`, `plugins/skuizops/` o `package.json`), también sube la versión del plugin: `verify` falla si no. Al mergearlo a `develop`, el workflow `release` publica esa versión solo, con el texto del pull request como notas.

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { commitViolation } from "../plugins/skuizops/scripts/branch-guard.mjs";
 import { isMain, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
+import { isNewer } from "../plugins/skuizops/scripts/update-check.mjs";
 import { recordedState, recordState, treeState } from "../plugins/skuizops/scripts/verify-gate.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,6 +24,9 @@ Commands:
   verify --changed [path...]
             Same checks, only for those paths (or the diff against the merge-base, plus untracked files).
             Does not record the tree: a filtered pass is not the full suite
+  version [ref]
+            Fail when what users install changed since ref (default origin/develop) and the plugin version is not higher.
+            verify runs it; the release workflow runs it against the last tag
   bench     Run each guard and the Stop gate as their hooks do, in a throwaway repo on "main": verdict, message, median latency
 
 Every command exits 0 on success and 1 on failure. Add --json for machine-readable output.`;
@@ -124,6 +128,27 @@ export function changedPaths(cwd) {
   return [...new Set(`${diff.stdout}\n${untracked.stdout}`.split("\n").map((s) => s.trim()).filter(Boolean))];
 }
 
+const MANIFEST = "plugins/skuizops/.claude-plugin/plugin.json";
+// What reaches the users: npx runs bin/, Claude Code and Codex install plugins/skuizops.
+const SHIPPED = ["bin", "plugins/skuizops", "package.json", ":(exclude,glob)**/*.test.mjs", ":(exclude,glob)**/README.md"];
+
+// Why the version has to go up, or null. Merging to develop publishes a release, so a change without a new version never reaches anyone.
+export function versionProblem(cwd, ref = "origin/develop", { required = Boolean(process.env.CI) } = {}) {
+  const git = (...a) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const base = git("merge-base", "HEAD", ref);
+  const old = git("show", `${ref}:${MANIFEST}`);
+  // A clone without that ref cannot tell. CI has to: there it is a broken checkout.
+  if (base.status !== 0 || old.status !== 0) return required ? `cannot read ${ref}: check out with fetch-depth 0` : null;
+  const diff = git("diff", "--name-only", base.stdout.trim(), "--", ...SHIPPED);
+  const untracked = git("ls-files", "--others", "--exclude-standard", "--", ...SHIPPED);
+  if (diff.status !== 0 || untracked.status !== 0) return `git could not list the changes since ${ref}`;
+  const files = `${diff.stdout}${untracked.stdout}`.split("\n").filter(Boolean);
+  const was = JSON.parse(old.stdout).version;
+  const now = JSON.parse(readFileSync(join(cwd, MANIFEST), "utf8")).version;
+  if (!files.length || isNewer(now, was)) return null;
+  return `${files[0]}${files.length > 1 ? ` and ${files.length - 1} more` : ""} changed and the version is ${now}, not higher than ${was} of ${ref}. Raise "version" in ${MANIFEST} and plugins/skuizops/.codex-plugin/plugin.json: patch for a fix, minor for a feature, major when it breaks existing setups`;
+}
+
 export function changedVerifyPlan(files, exists = (p) => existsSync(join(root, p))) {
   const steps = [];
   // A deleted file is in the diff too; it has no syntax left to check.
@@ -201,7 +226,8 @@ async function verify(lineArgs = []) {
     runAsync("claude", ["plugin", "validate", join(root, "plugins", "skuizops")]),
     syntaxStep,
   ]);
-  const steps = results.map((r, i) => ({ step: names[i], ...r }));
+  const problem = versionProblem(root);
+  const steps = [...results.map((r, i) => ({ step: names[i], ...r })), { step: "version", ok: !problem, ms: 0, output: problem ?? "" }];
   const ok = steps.every((s) => s.ok);
   if (ok && before && treeState(root) === before) recordState(root, before);
   report(ok, { steps: steps.map(({ output, ...s }) => (s.ok ? s : { ...s, output })) }, formatSteps(steps));
@@ -290,7 +316,10 @@ if (isMain(import.meta.url)) {
   const [command, ...rest] = args;
   if (command === "doctor") doctor();
   else if (command === "verify") await verify(rest);
-  else if (command === "bench") bench();
+  else if (command === "version") {
+    const problem = versionProblem(root, rest[0]);
+    report(!problem, { problem }, problem ? `FAIL version  ->  ${problem}` : "ok  version");
+  } else if (command === "bench") bench();
   else {
     process.stdout.write(`${HELP}\n`);
     process.exit(command && command !== "--help" && command !== "help" ? 1 : 0);

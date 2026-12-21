@@ -1,0 +1,39 @@
+# Publishes a release when a merge to develop brings a new plugin version. verify makes every pull request that changes
+# what users install raise it, so nobody publishes by hand.
+name: release
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Publish the version if it is new
+        run: |
+          version=$(node -p 'require("./plugins/skuizops/.claude-plugin/plugin.json").version')
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            # Two pull requests can raise it to the same version: the second one fails here instead of going unpublished.
+            node scripts/control.mjs version "v$version"
+            echo "v$version is already published and nothing users install changed."
+            exit 0
+          fi
+          # The body of the merged pull request, then GitHub's list of every pull request since the last release.
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].body // ""' > "$RUNNER_TEMP/notes.md"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "skuizops $version" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
