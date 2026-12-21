@@ -16,7 +16,7 @@ A Claude Code and OpenAI Codex CLI plugin that makes agents check their own work
 Skills: `verify`, `push-up-the-ladder`, `create-verification-skill`, `maintain-verification-skill`, `show-your-work`, `lemon-mode`. Claude and Codex both load `skills/`.
 Layers: Claude Code deny rules the setup writes into the project (secrets, discarding work, skipping git hooks, publishing), git hooks for the branch policy and a commit-msg guard that rejects AI attribution, ESLint on edited files (when the project has it), a Stop gate that runs the project's verify, and a GitHub ruleset that requires that verify on every PR (`/skuizops:publish`).
 
-Parallel sessions: a SessionStart hook (`scripts/sessions.mjs`) registers each session in `<git common dir>/skuizops-sessions`. When another live session started earlier in the same checkout, the new one is told to do all its changes in its own git worktree from the default branch. Nothing is blocked. A session is dead after 12 hours without a tool call, and more than 4 live sessions on a repository add a warning.
+Parallel sessions: a SessionStart hook (`scripts/sessions.mjs`) registers each session in `<git common dir>/skuizops-sessions`. When another live session started earlier in the same checkout, the new one is told to do all its changes in its own git worktree from the default branch. Nothing is blocked. A PreToolUse hook marks it as alive on each tool call, in the background (`async`), so no tool waits for it. A session is dead after 12 hours without a tool call, and more than 4 live sessions on a repository add a warning.
 
 Update notice: a SessionStart hook (`scripts/update-check.mjs`) compares the installed version with the latest one in the marketplace (a local directory, or the remote's default branch with your own git credentials, at most once a day) and, when the installed one is behind, tells lemon to ask the human whether to update. Up to date, offline or any error prints nothing.
 
@@ -172,7 +172,7 @@ claude plugin install skuizops@juicebar
 When `codex` is on the PATH, the setup command also sets skuizops up for OpenAI Codex CLI, and the uninstall reverts only what it added:
 
 - Marketplace and plugin: `codex plugin marketplace add enderdev01/skuizops` (or `upgrade juicebar`) and `codex plugin add skuizops@juicebar`. The Codex manifest is `.codex-plugin/plugin.json`, the marketplace `.agents/plugins/marketplace.json`, and the hooks `hooks/codex-hooks.json`.
-- Agents: `~/.codex/agents/skuizops-{kiwi,fig,mango,cherry}.toml`, generated from `agents/*.md`. Haiku maps to `gpt-6.1-terra` and Sonnet to `gpt-6.2-sol`. A preamble tells them to skip the Claude-only tools (Chrome MCP, `TaskStop`).
+- Agents: `~/.codex/agents/skuizops-{kiwi,fig,mango,cherry}.toml`, generated from `agents/*.md`. Haiku maps to `gpt-6.1-terra` at `low` effort and Sonnet to `gpt-6.2-sol` at `medium`, unless the agent file sets an `effort`; without one of their own they would inherit the session's, and Astra has levels these models lack. A preamble tells them to skip the Claude-only tools (Chrome MCP, `TaskStop`).
 - Lemon: a `developer_instructions` block between `# skuizops:lemon begin` and `# skuizops:lemon end` at the top of the project's `.codex/config.toml`.
 - Trust: `[projects."<root>"] trust_level = "trusted"` in `~/.codex/config.toml`, after a `# skuizops:` note. Codex loads a project's `.codex/config.toml` only with that exact entry. An existing entry in any TOML form is detected and left alone.
 
