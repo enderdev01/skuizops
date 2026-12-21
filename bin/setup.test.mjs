@@ -817,7 +817,11 @@ describe("install", () => {
       assert.equal(git("status", "--porcelain"), "");
       assert.equal(git("ls-remote", "--heads", "origin").split("\n").length, 1);
       assert.ok(!f.calls.some((c) => c.startsWith("gh pr")), f.calls.join("\n"));
-      assert.ok(text.includes(`The setup is committed on ${on}, only on this machine`), text);
+      assert.ok(text.includes(`You are on the branch ${on}, with the setup committed only on this machine.`), text);
+      const push = text.split("\n").find((l) => l.includes("To push it")).split(": ").at(-1);
+      assert.equal(push, `git push -u origin ${on}`);
+      git(...push.split(" ").slice(1));
+      assert.equal(git("rev-parse", `origin/${on}`), git("rev-parse", "HEAD"));
       assert.deepEqual(f.menus[0].items.map((i) => i.value), ["claude", "exit"]);
     }
   });

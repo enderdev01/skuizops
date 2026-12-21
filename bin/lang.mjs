@@ -145,7 +145,8 @@ export const ES = {
   "What the skuizops v{0} setup wrote in this project: git hooks, guards and agent settings.": "Lo que escribió el setup de skuizops v{0} en este proyecto: hooks de git, guards y ajustes de los agentes.",
   "Review and merge the pull request of the setup: {0}": "Revisa y mergea el pull request del setup: {0}",
   "You are now on the branch {0}. After the merge: {1}": "Ahora estás en la rama {0}. Después del merge: {1}",
-  "The setup is committed on {0}, only on this machine. Push it with your next changes.": "El setup tiene commit en {0}, solo en esta máquina. Súbelo con tus próximos cambios.",
+  "You are on the branch {0}, with the setup committed only on this machine.": "Estás en la rama {0}, con el commit del setup solo en esta máquina.",
+  "To push it, with your other commits on that branch: {0}": "Para subirlo, junto con tus otros commits de esa rama: {0}",
   "The pull request of the setup is not open. To open it: {0}": "El pull request del setup no está abierto. Para abrirlo: {0}",
 
   // git hooks (install-hooks.mjs)

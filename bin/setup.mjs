@@ -474,7 +474,14 @@ async function deliver(root, files, repo, { exec, github: gh }) {
   await git("add", "-N", "--", ...specs);
   await git("commit", "-q", "-m", SETUP_COMMIT, "--", ...specs);
   const done = `committed on ${branch || current}`;
-  if (!pushed) return { status: "ok", text: done, left: [`The setup is committed on ${branch || current}, only on this machine. Push it with your next changes.`] };
+  if (!pushed) {
+    const on = branch || current;
+    const remotes = (await git("remote")).split("\n").filter(Boolean);
+    const to = remotes.find((r) => r === "origin") ?? remotes[0];
+    // Not run here: it also publishes commits of the user.
+    const push = to ? [`To push it, with your other commits on that branch: git push -u ${to} ${on}`] : [];
+    return { status: "ok", text: done, left: [`You are on the branch ${on}, with the setup committed only on this machine.`, ...push] };
+  }
   try {
     await git("push", "-q", "-u", remote, branch);
     const body = tr(`What the skuizops v${VERSION} setup wrote in this project: git hooks, guards and agent settings.`);
