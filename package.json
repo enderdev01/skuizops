@@ -3,5 +3,6 @@
   "version": "0.12.3",
   "private": true,
   "type": "module",
-  "bin": { "skuizops-setup": "bin/setup.mjs" }
+  "bin": { "skuizops-setup": "bin/setup.mjs" },
+  "files": ["bin", "plugins/skuizops", "!**/*.test.mjs"]
 }
