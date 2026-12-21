@@ -120,6 +120,17 @@ export const ES = {
   "Open it with: claude": "Ábrelo con: claude",
   "Commit the setup on a work branch: {0}": "Haz commit del setup en una rama de trabajo: {0}",
 
+  // the setup's pull request
+  "Pull request": "Pull request",
+  "the repo has no commits yet": "el repo todavía no tiene commits",
+  "nothing to commit": "nada por guardar",
+  "{0} also has edits of yours, commit it yourself": "{0} también tiene cambios tuyos, haz tú el commit",
+  "committed on {0}": "commit hecho en {0}",
+  "committed on {0}, but its pull request failed": "commit hecho en {0}, pero falló su pull request",
+  opened: "abierto",
+  "What the skuizops v{0} setup wrote in this project: git hooks, guards and agent settings.": "Lo que escribió el setup de skuizops v{0} en este proyecto: hooks de git, guards y ajustes de los agentes.",
+  "Review and merge the pull request of the setup: {0}": "Revisa y mergea el pull request del setup: {0}",
+
   // git hooks (install-hooks.mjs)
   "Installed {0}": "Instalado {0}",
   "Updated {0}": "Actualizado {0}",
@@ -165,6 +176,8 @@ export const ES = {
   "{0} of {1} missing from {2}: run {3}": "faltan {0} de {1} en {2}: ejecuta {3}",
   "{0} of {1} missing from {2}: run {3} from {4}": "faltan {0} de {1} en {2}: ejecuta {3} desde {4}",
   '{0} in ~/.claude/settings.json has no "$defaults", so it replaces the built-in entries: run {1}, which adds it': '{0} en ~/.claude/settings.json no tiene "$defaults" y reemplaza las entradas propias de Claude Code: ejecuta {1}, que lo agrega',
+  "start time": "arranque",
+  'Claude starts with a blank screen for 30 s, a Claude Code bug when a project sets "env" and ponytail is on: move "env" from {0} to ~/.claude/settings.json': 'Claude abre con la pantalla en blanco 30 s, un bug de Claude Code cuando el proyecto define "env" y ponytail está activo: mueve "env" de {0} a ~/.claude/settings.json',
   "off: turn it on in ~/.claude/settings.json (README, Sandbox)": "apagado: se activa en ~/.claude/settings.json (README, Sandbox)",
   "no workflow runs verify on pull requests: the create-verification-skill skill adds one": "ningún workflow ejecuta verify en los pull requests: la skill create-verification-skill agrega uno",
   "core.hooksPath is not .githooks": "core.hooksPath no es .githooks",

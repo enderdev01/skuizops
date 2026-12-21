@@ -8,13 +8,13 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
-import { setupCodex } from "./codex.mjs";
+import { setupCodex, withoutLemon } from "./codex.mjs";
 import { setLang, tr } from "./lang.mjs";
 import { saveJson } from "./save-json.mjs";
 import { ask, busy, closePanel, dim, interactive, intro, isYes, MARK, menu, openPanel, out, paint, step } from "./ui.mjs";
 import { bareAutoMode, check } from "../plugins/skuizops/scripts/check.mjs";
 import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
-import { commitHint, HOOK_PATHS, installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
+import { commitHint, installHooks, pendingSetup, SETUP_COMMIT, sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { applyRuleset, realExec, rulesetState } from "../plugins/skuizops/scripts/publish.mjs";
 import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
@@ -64,6 +64,7 @@ export function setLemonAgent(root) {
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) return { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" };
     if (settings.agent === LEMON) return { status: "skip", message: "already set" };
     if (settings.agent !== undefined && settings.agent !== OLD_LEMON) return { status: "skip", message: `kept your agent ${settings.agent}` };
+    if (settings.agent === undefined && settings.env?.SKUIZOPS_DEFAULT_AGENT === "none") return { status: "skip", message: "none, by choice (env.SKUIZOPS_DEFAULT_AGENT)" };
   }
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(file, `${JSON.stringify({ ...settings, agent: LEMON }, null, 2)}\n`);
@@ -177,8 +178,10 @@ export function setOutputStyle(root, home = homedir(), source = new URL("../plug
     .map((f) => (existsSync(f) ? readJson(f)?.outputStyle : undefined))
     .find((v) => v !== undefined);
   if (chosen !== undefined) return { status: "skip", message: `kept your output style ${chosen}` };
-  mkdirSync(join(root, ".claude", "output-styles"), { recursive: true });
-  writeFileSync(join(root, ".claude", "output-styles", `${OUTPUT_STYLE}.md`), readFileSync(source));
+  const style = join(root, ".claude", "output-styles", `${OUTPUT_STYLE}.md`);
+  mkdirSync(dirname(style), { recursive: true });
+  // One that is already there may hold edits of the user: the uninstall only removes it unedited.
+  if (!existsSync(style)) writeFileSync(style, readFileSync(source));
   writeFileSync(file, `${JSON.stringify({ ...settings, outputStyle: OUTPUT_STYLE }, null, 2)}\n`);
   return { status: "ok", message: "set" };
 }
@@ -398,6 +401,81 @@ const protect = (github, root, { github: gh }) => step("GitHub ruleset", async (
 });
 const addSkills = (skills, { home, exec }) => step("Recommended skills", async () => skillsStep(await installRecommended({ skills, home, exec })));
 
+// What is left of the project's settings without the keys the setup writes.
+const theirs = (text) => {
+  const { agent, outputStyle, enabledPlugins, permissions: { deny, ...permissions } = {}, ...rest } = JSON.parse(text ?? "{}");
+  return JSON.stringify([permissions, rest]);
+};
+// The files the setup writes in the project (paths relative to its root), each with a test of a text not committed yet
+// against the committed one (null: none): is every difference ours? An earlier setup may have left them loose.
+function setupFiles(root, dirs) {
+  const style = readFileSync(new URL(`../plugins/skuizops/output-styles/${OUTPUT_STYLE}.md`, import.meta.url), "utf8");
+  return new Map([
+    ...dirs.map((d) => join(relative(real(root), real(d)), ".claude")).flatMap((dir) => [
+      [join(dir, "settings.json"), (was, now) => theirs(was) === theirs(now)],
+      [join(dir, "output-styles", `${OUTPUT_STYLE}.md`), (was, now) => now === style],
+    ]),
+    [".codex/config.toml", (was, now) => withoutLemon(was ?? "") === withoutLemon(now)],
+    ...sources().map(({ from, rel }) => [rel, (was, now) => now === readFileSync(from, "utf8")]),
+    [".githooks/.skuizops.json", () => true],
+  ]);
+}
+const PACKAGE_FILES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
+
+const gitIn = (root, exec) => async (...args) => (await exec("git", args, { cwd: root, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } })).stdout;
+
+// The files of the setup whose uncommitted changes are not all ours. The staged version counts too: a commit replaces it.
+async function withUserEdits(root, files, exec) {
+  const git = gitIn(root, exec);
+  const found = [];
+  for (const file of pendingSetup(root, [...files.keys()])?.specs ?? []) {
+    const [was, staged] = await Promise.all(["HEAD", ""].map((at) => git("show", `${at}:${file}`).catch(() => null)));
+    const ours = (text) => {
+      try {
+        return text === was || files.get(file)(was, text);
+      } catch {
+        return false; // invalid JSON
+      }
+    };
+    const path = join(root, file);
+    // An empty staged version is what `git add -N` leaves.
+    if (!existsSync(path) || !ours(readFileSync(path, "utf8")) || (staged && !ours(staged))) found.push(file);
+  }
+  return found;
+}
+const theirEdits = (found) => `${found.join(", ")} also has edits of yours, commit it yourself`;
+
+// Commits what the setup wrote on a work branch and opens its pull request, so nothing stays loose in the project.
+// Returns { status, text, url? }. It never publishes what is not the setup's: edits of the user in the same files, or
+// commits the remote does not have yet.
+async function deliver(root, files, repo, { exec, github: gh }) {
+  const git = gitIn(root, exec);
+  const pending = pendingSetup(root, [...files.keys()]);
+  if (!pending) return { status: "skip", text: "nothing to commit" };
+  if (!(await git("rev-parse", "--verify", "-q", "HEAD").catch(() => ""))) return { status: "skip", text: "the repo has no commits yet" };
+  const { specs, current, branch } = pending;
+  const edited = await withUserEdits(root, files, exec);
+  if (edited.length) return { status: "skip", text: theirEdits(edited) };
+  // On a work branch the commit goes out with that branch's own pull request.
+  const config = async (key) => (await git("config", `branch.${current}.${key}`).catch(() => "")).trim();
+  const pushed = branch && repo && (await git("merge-base", "--is-ancestor", "HEAD", "@{upstream}").then(() => true, () => false));
+  const [remote, base] = pushed ? [await config("remote"), (await config("merge")).replace("refs/heads/", "")] : [];
+  if (branch) await git("switch", "-q", "-c", branch);
+  // -N: git learns the new files without staging anything, so a commit that fails leaves nothing in the user's next one.
+  await git("add", "-N", "--", ...specs);
+  await git("commit", "-q", "-m", SETUP_COMMIT, "--", ...specs);
+  const done = `committed on ${branch || current}`;
+  if (!pushed) return { status: "ok", text: done };
+  try {
+    await git("push", "-q", "-u", remote, branch);
+    const body = tr(`What the skuizops v${VERSION} setup wrote in this project: git hooks, guards and agent settings.`);
+    const url = (await gh("gh", ["pr", "create", "--base", base, "--title", SETUP_COMMIT, "--body", body], { cwd: root })).stdout.trim();
+    return { status: "ok", text: "opened", url };
+  } catch (error) {
+    return { status: "fail", text: `${done}, but its pull request failed`, details: [firstErrorLine(error.stderr || error.message)] };
+  }
+}
+
 // Returns the exit code.
 export async function install({ cwd, root, project, sub, dirs }, state, machine = MACHINE) {
   const { home, env: vars, exec, watch, open, ask, interactive } = machine;
@@ -418,7 +496,8 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   let version = null;
   let failed = false;
   const track = (r) => (failed ||= r.status === "fail");
-  openPanel(state.installed ? (isNewer(VERSION, state.installed) ? `Updating to v${VERSION}` : "Setting up") : `Installing v${VERSION}`, 11 + (sub ? 3 : 0) + (github ? 1 : 0) + (skills.length ? 1 : 0) + (onPath("codex") ? 5 : 0));
+  const files = root ? setupFiles(root, dirs) : new Map();
+  openPanel(state.installed ? (isNewer(VERSION, state.installed) ? `Updating to v${VERSION}` : "Setting up") : `Installing v${VERSION}`, 11 + (root && interactive ? 1 : 0) + (sub ? 3 : 0) + (github ? 1 : 0) + (skills.length ? 1 : 0) + (onPath("codex") ? 5 : 0));
 
   track(await step("Marketplace", async () => {
     if (switchSource) {
@@ -474,7 +553,9 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
     try {
       if (!had) {
         const [cmd, ...cmdArgs] = playwrightInstallCommand(readdirSync(project));
+        const clean = root && !pendingSetup(root, PACKAGE_FILES);
         await exec(cmd, cmdArgs, { cwd: project });
+        if (clean) for (const file of PACKAGE_FILES) files.set(file, () => true);
       }
       progress("checking Chromium");
       await watch("npx", ["playwright", "install", "chromium"], project, (tail) => {
@@ -499,6 +580,8 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
     bad = rows.filter((r) => r.status === "fail").map((r) => r.name);
     return { status: bad.length ? "fail" : "ok", text: bad.length ? `${bad.length} to fix` : "", details: rows.map(rowLine) };
   });
+  // Only in a terminal: in a pipe or CI nobody sees the push. Not tracked: the setup works, and the hint below says what is left.
+  const pr = root && interactive && !failed ? await step("Pull request", () => deliver(root, files, state.github.repo, machine)) : null;
   await closePanel();
 
   out("");
@@ -508,7 +591,11 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   }
   // Said here, not by a Claude session: that costs plan usage, and one that continues old work answers about that work.
   out(bad.length ? paint("yellow", tr(`skuizops v${version} is installed. Still to fix: ${bad.join(", ")}`)) : paint("green", tr(`skuizops v${version} is ready to use in this project`)));
-  const hint = root && commitHint(root, [...dirs.flatMap((d) => ["settings.json", `output-styles/${OUTPUT_STYLE}.md`].map((f) => join(relative(real(root), real(d)), ".claude", f))), ...HOOK_PATHS]);
+  if (pr?.url) out(`Review and merge the pull request of the setup: ${pr.url}`);
+  // The command leaves out what holds edits of the user, so pasting it never commits them.
+  const edited = root ? await withUserEdits(root, files, exec) : [];
+  if (edited.length && !pr) say(theirEdits(edited));
+  const hint = root && commitHint(root, [...files.keys()].filter((f) => !edited.includes(f)));
   if (hint) say(hint);
 
   if (vars.CLAUDECODE) {

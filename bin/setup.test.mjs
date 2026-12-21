@@ -95,6 +95,12 @@ describe("setLemonAgent", () => {
     assert.equal(setLemonAgent(root).status, "ok");
     assert.equal(read(root), '{\n  "agent": "skuizops:lemon"\n}\n');
   });
+  it("respects a project that chose to run without a default agent", () => {
+    const text = '{"env":{"SKUIZOPS_DEFAULT_AGENT":"none"}}';
+    const root = withSettings(text);
+    assert.equal(setLemonAgent(root).status, "skip");
+    assert.equal(read(root), text);
+  });
   it("skips when already set", () => {
     const root = withSettings('{"agent":"skuizops:lemon"}');
     assert.equal(setLemonAgent(root).status, "skip");
@@ -343,6 +349,14 @@ describe("setOutputStyle", () => {
     assert.equal(setOutputStyle(root, h, source).status, "ok");
     assert.equal(readFileSync(file, "utf8"), '{\n  "outputStyle": "brief"\n}\n');
   });
+  it("keeps a brief.md that is already there", () => {
+    const { root, h } = setup();
+    const style = join(root, ".claude", "output-styles", "brief.md");
+    mkdirSync(join(style, ".."), { recursive: true });
+    writeFileSync(style, "my edit");
+    assert.equal(setOutputStyle(root, h, source).status, "ok");
+    assert.equal(readFileSync(style, "utf8"), "my edit");
+  });
   for (const where of ["home", "project", "local"]) {
     it(`keeps a style already set in the ${where} settings`, () => {
       const { root, h, file } = setup({ [where]: '{"outputStyle":"mine"}' });
@@ -496,7 +510,7 @@ describe("menuView", () => {
 
 // The whole flow on a throwaway repo and home, with claude, gh and codex faked: nothing of this machine is touched.
 describe("install", () => {
-  const machine = ({ from = VERSION, folder = null, interactive = false, answers = {}, github = "ok", settings = {}, plugins = [] } = {}) => {
+  const machine = ({ from = VERSION, folder = null, interactive = false, answers = {}, github = "ok", settings = {}, plugins = [], prError = null } = {}) => {
     const home = tmp("flow-home-");
     const project = tmp("flow-proj-");
     execFileSync("git", ["init", "-q", project]);
@@ -521,6 +535,11 @@ describe("install", () => {
       if (cmd === "git") return { stdout: "" };
       if (text.startsWith("gh repo view")) return { stdout: JSON.stringify({ nameWithOwner: "o/r", viewerPermission: github === "ok" ? "READ" : "ADMIN" }) };
       if (args.includes("-X")) calls.push(text);
+      if (text.startsWith("gh pr create")) {
+        calls.push(text);
+        if (prError) throw new Error(prError);
+        return { stdout: "https://github.com/o/r/pull/7\n" };
+      }
       return { stdout: "[]" };
     };
     const ask = async (question) => {
@@ -587,6 +606,156 @@ describe("install", () => {
     await go(f);
     assert.deepEqual(f.asked, []);
     assert.ok(!f.calls.some((c) => c.startsWith("gh") || c.startsWith("open")), f.calls.join("\n"));
+  });
+
+  // The project as the human has it: one commit on develop, already on the remote (a bare repo).
+  const onDevelop = (f, files = {}) => {
+    const git = (...args) => execFileSync("git", args, { cwd: f.project, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const remote = tmp("flow-remote-");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    for (const [key, value] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git("config", key, value);
+    git("switch", "-q", "-c", "develop");
+    for (const [file, text] of Object.entries({ "a.txt": "a", ...files })) {
+      mkdirSync(join(f.project, file, ".."), { recursive: true });
+      writeFileSync(join(f.project, file), text);
+    }
+    git("add", ".");
+    git("commit", "-q", "-m", "first");
+    git("remote", "add", "origin", remote);
+    git("push", "-q", "-u", "origin", "develop");
+    return git;
+  };
+  const settingsFile = ".claude/settings.json";
+
+  it("leaves nothing loose: commits the setup on its branch, pushes it and prints the pull request", async () => {
+    const f = machine({ from: null, interactive: true });
+    const git = onDevelop(f, { [settingsFile]: '{"model":"x"}' });
+    writeFileSync(join(f.project, "a.txt"), "work in progress");
+    writeFileSync(join(f.project, "staged.txt"), "mine");
+    git("add", "staged.txt");
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.equal(git("branch", "--show-current"), "feat/skuizops-setup");
+    assert.equal(git("status", "--porcelain"), "M a.txt\nA  staged.txt", "only the user's own work is left, as it was");
+    const committed = git("show", "--name-only", "--format=", "HEAD").split("\n");
+    for (const file of [settingsFile, ".githooks/pre-commit", ".githooks/.skuizops.json", "scripts/guard/scope.mjs"]) assert.ok(committed.includes(file), committed.join());
+    assert.equal(git("rev-parse", "origin/feat/skuizops-setup"), git("rev-parse", "HEAD"));
+    assert.equal(git("rev-parse", "develop"), git("rev-parse", "HEAD~1"));
+    assert.ok(f.calls.some((c) => c.startsWith("gh pr create --base develop --title chore: add skuizops setup")), f.calls.join("\n"));
+    assert.match(text, /Review and merge the pull request of the setup: https:\/\/github\.com\/o\/r\/pull\/7/);
+    assert.ok(!text.includes("Commit the setup on a work branch"), text);
+    assert.equal(f.calls.at(-1), "open claude");
+  });
+
+  it("picks up what an earlier setup left loose", async () => {
+    const f = machine();
+    const git = onDevelop(f);
+    await go(f);
+    assert.notEqual(git("status", "--porcelain"), "", "a pipe commits nothing");
+    assert.equal(git("branch", "--show-current"), "develop");
+    await go({ ...f, m: { ...f.m, interactive: true } });
+    assert.equal(git("status", "--porcelain"), "");
+  });
+
+  it("commits the Playwright dependency it added, unless package.json already had edits of the user", async () => {
+    for (const dirty of [false, true]) {
+      const f = machine({ from: null, interactive: true });
+      const pkg = join(f.project, "package.json");
+      const git = onDevelop(f, { "package.json": '{"dependencies":{"react":"1"}}' });
+      if (dirty) writeFileSync(pkg, '{"dependencies":{"react":"2"}}');
+      const { exec } = f.m;
+      f.m.exec = async (cmd, args, opts) => (cmd === "npm" && writeFileSync(pkg, `${readFileSync(pkg, "utf8")}\n`), exec(cmd, args, opts));
+      const { text } = await go(f);
+      assert.equal(git("status", "--porcelain"), dirty ? "M package.json" : "", text);
+      assert.equal(git("branch", "--show-current"), "feat/skuizops-setup");
+    }
+  });
+
+  it("never publishes the user's own edits of a file it writes", async () => {
+    const f = machine({ from: null, interactive: true });
+    const git = onDevelop(f, { [settingsFile]: "{}" });
+    writeFileSync(join(f.project, settingsFile), '{"env":{"TOKEN":"secret"}}');
+    const { text } = await go(f);
+    assert.equal(git("branch", "--show-current"), "develop");
+    assert.equal(git("log", "--all", "--format=%s"), "first");
+    assert.match(text, /settings\.json also has edits of yours/);
+    const hint = text.split("\n").find((l) => l.includes("Commit the setup on a work branch: "));
+    assert.ok(hint.includes(".githooks/pre-commit") && !hint.includes("settings.json"), hint);
+    const piped = await go({ ...f, m: { ...f.m, interactive: false } });
+    assert.match(piped.text, /settings\.json also has edits of yours/);
+    assert.ok(!/Commit the setup on a work branch: .*settings\.json/.test(piped.text), piped.text);
+  });
+
+  it("keeps an edit of the user that is only staged", async () => {
+    for (const [file, text] of [[settingsFile, '{"env":{"A":"mine"}}'], [".githooks/pre-commit", "mine"]]) {
+      const f = machine({ from: null, interactive: true });
+      const git = onDevelop(f, { [file]: "{}" });
+      writeFileSync(join(f.project, file), text);
+      git("add", file);
+      writeFileSync(join(f.project, file), "{}");
+      const { text: printed } = await go(f);
+      assert.equal(git("show", `:${file}`), text);
+      assert.equal(git("log", "--all", "--format=%s"), "first");
+      assert.ok(printed.includes(`${file} also has edits of yours`), printed);
+    }
+  });
+
+  it("prints a command that commits only the setup, whatever the user has staged", async () => {
+    for (const interactive of [true, false]) {
+      const f = machine({ from: null, interactive });
+      const git = onDevelop(f, { [settingsFile]: "{}" });
+      writeFileSync(join(f.project, settingsFile), '{"env":{"A":"mine"}}');
+      writeFileSync(join(f.project, "a.txt"), "mine");
+      git("add", ".");
+      const { text } = await go(f);
+      const hint = text.split("\n").find((l) => l.includes("Commit the setup on a work branch: "));
+      execFileSync("sh", ["-c", hint.trim().replace("Commit the setup on a work branch: ", "")], { stdio: "ignore" });
+      const committed = git("show", "--name-only", "--format=", "HEAD").split("\n");
+      assert.ok(committed.includes(".githooks/pre-commit"), committed.join());
+      assert.ok(!committed.includes(settingsFile) && !committed.includes("a.txt"), committed.join());
+      assert.deepEqual(git("diff", "--cached", "--name-only").split("\n"), [settingsFile, "a.txt"]);
+    }
+  });
+
+  it("stages nothing when the commit fails", async () => {
+    const f = machine({ from: null, interactive: true });
+    const git = onDevelop(f, { [settingsFile]: "{}" });
+    git("config", "commit.gpgsign", "true");
+    git("config", "gpg.program", "false");
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.equal(git("log", "--all", "--format=%s"), "first");
+    assert.equal(git("diff", "--cached", "--name-only"), "");
+    assert.match(text, /Commit the setup on a work branch: /);
+    git("config", "commit.gpgsign", "false");
+    await go(f);
+    assert.equal(git("status", "--porcelain"), "", "the next run finishes it");
+  });
+
+  it("commits without pushing when the branch has commits GitHub lacks, or is a work branch", async () => {
+    for (const branch of ["develop", "feat/mine"]) {
+      const f = machine({ from: null, interactive: true });
+      const git = onDevelop(f);
+      if (branch !== "develop") git("switch", "-q", "-c", branch);
+      git("commit", "-q", "--allow-empty", "-m", "not pushed");
+      const { text } = await go(f);
+      const on = branch === "develop" ? "feat/skuizops-setup" : branch;
+      assert.equal(git("branch", "--show-current"), on);
+      assert.equal(git("status", "--porcelain"), "");
+      assert.equal(git("ls-remote", "--heads", "origin").split("\n").length, 1);
+      assert.ok(!f.calls.some((c) => c.startsWith("gh pr")), f.calls.join("\n"));
+      assert.ok(text.includes(`committed on ${on}`), text);
+    }
+  });
+
+  it("keeps the commit and says so when the pull request fails", async () => {
+    const f = machine({ from: null, interactive: true, prError: "GraphQL error: no" });
+    const git = onDevelop(f);
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.equal(git("status", "--porcelain"), "");
+    assert.match(text, /committed on feat\/skuizops-setup, but its pull request failed/);
+    assert.match(text, /GraphQL error: no/);
   });
 
   it("a stale local folder: moves to GitHub on Enter, and the new version arrives", async () => {

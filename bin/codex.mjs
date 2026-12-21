@@ -48,6 +48,7 @@ export function agentToml(agent) {
 export const lemonBlock = (body) => `${BEGIN}\ndeveloper_instructions = ${tomlMultiline(`${LEMON_PREAMBLE}\n\n${body}`)}\n${END}\n`;
 
 const blockRe = new RegExp(`${BEGIN}\\n[\\s\\S]*?${END}\\n(\\n?)`);
+export const withoutLemon = (text) => text.replace(blockRe, "");
 
 // --- file steps (tested) ---
 

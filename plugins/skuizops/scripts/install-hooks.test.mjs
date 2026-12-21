@@ -172,6 +172,14 @@ describe("install-hooks.mjs entry point", () => {
     assert.ok(!commitHint(dir, ["x"], dir).includes("git switch"));
   });
 
+  it("leaves what the user has staged outside the setup folders staged", () => {
+    const dir = project("scripts/guard/scope.mjs", "mine.txt");
+    for (const file of ["scripts/guard/scope.mjs", "scripts/guard/new.mjs", "mine.txt"]) writeFileSync(join(dir, file), "changed");
+    execFileSync("git", ["-C", dir, "add", "mine.txt"]);
+    assert.deepEqual(paste(dir, commitHint(dir, HOOK_PATHS, dir)).sort(), ["scripts/guard/new.mjs", "scripts/guard/scope.mjs"]);
+    assert.equal(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" }), "M  mine.txt\n");
+  });
+
   it("leaves the backups of the user's edits out of the commit", () => {
     const dir = project("x");
     installHooks(dir);
