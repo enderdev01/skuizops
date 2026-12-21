@@ -95,6 +95,17 @@ describe("setLemonAgent", () => {
     assert.equal(setLemonAgent(root).status, "ok");
     assert.equal(read(root), '{\n  "agent": "skuizops:lemon"\n}\n');
   });
+  it("drops SKUIZOPS_DEFAULT_AGENT once an agent is set, and only that", () => {
+    for (const agent of ["skuizops:lemon", "mine"]) {
+      const root = withSettings(JSON.stringify({ env: { SKUIZOPS_DEFAULT_AGENT: "none" }, agent, model: "x" }));
+      assert.equal(setLemonAgent(root).status, "ok");
+      assert.deepEqual(JSON.parse(read(root)), { agent, model: "x" });
+      assert.equal(setLemonAgent(root).status, "skip");
+    }
+    const root = withSettings(JSON.stringify({ env: { A: "1", SKUIZOPS_DEFAULT_AGENT: "none" }, agent: "dev-factory:lemon" }));
+    setLemonAgent(root);
+    assert.deepEqual(JSON.parse(read(root)), { env: { A: "1" }, agent: "skuizops:lemon" });
+  });
   it("respects a project that chose to run without a default agent", () => {
     const text = '{"env":{"SKUIZOPS_DEFAULT_AGENT":"none"}}';
     const root = withSettings(text);
@@ -645,6 +656,44 @@ describe("install", () => {
     assert.match(text, /Review and merge the pull request of the setup: https:\/\/github\.com\/o\/r\/pull\/7/);
     assert.ok(!text.includes("Commit the setup on a work branch"), text);
     assert.equal(f.calls.at(-1), "open claude");
+  });
+
+  const PONYTAIL_ON = { enabledPlugins: { "skuizops@juicebar": true, "ponytail@ponytail": true } };
+  const PONYTAIL_OFF = "claude plugin disable ponytail@ponytail --scope local";
+
+  it("fixes the 30 s start by itself when only its own key causes it, and puts that in the pull request", async () => {
+    const f = machine({ interactive: true, settings: PONYTAIL_ON });
+    const git = onDevelop(f, { [settingsFile]: '{"env":{"SKUIZOPS_DEFAULT_AGENT":"none"},"agent":"skuizops:lemon"}' });
+    const { state, text } = await go(f);
+    assert.ok(state.failing.includes("start time"));
+    assert.deepEqual(f.asked, []);
+    assert.ok(!f.calls.includes(PONYTAIL_OFF));
+    const committed = JSON.parse(git("show", `HEAD:${settingsFile}`));
+    assert.equal(committed.env, undefined);
+    assert.equal(committed.agent, "skuizops:lemon");
+    assert.equal(git("status", "--porcelain"), "");
+    assert.match(text, /pull\/7/);
+    assert.ok(!text.includes("start time"), text);
+  });
+
+  it("asks before it turns ponytail off for a project that needs its env, and never moves the env", async () => {
+    for (const [interactive, answer, asked, off] of [[true, "", 1, true], [true, "n", 1, false], [false, "", 0, false]]) {
+      const f = machine({ interactive, settings: PONYTAIL_ON, answers: { "Turn ponytail off": answer } });
+      onDevelop(f, { [settingsFile]: '{"env":{"A":"1"}}' });
+      const { code } = await go(f);
+      assert.equal(code, 0);
+      assert.equal(f.asked.length, asked);
+      assert.equal(f.calls.includes(PONYTAIL_OFF), off);
+      assert.deepEqual(JSON.parse(readFileSync(join(f.project, settingsFile), "utf8")).env, { A: "1" });
+    }
+  });
+
+  it("asks about ponytail when the same run installs it", async () => {
+    const f = machine({ from: null, interactive: true, answers: { "Install ponytail": "y" } });
+    onDevelop(f, { [settingsFile]: '{"env":{"A":"1"}}' });
+    await go(f);
+    assert.ok(f.asked.some((q) => q.startsWith("Turn ponytail off")), f.asked.join());
+    assert.ok(f.calls.indexOf(PONYTAIL_OFF) > f.calls.indexOf("claude plugin install ponytail@ponytail"), f.calls.join("\n"));
   });
 
   it("picks up what an earlier setup left loose", async () => {

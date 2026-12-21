@@ -85,6 +85,7 @@ export const ES = {
   set: "listo",
   "kept your agent {0}": "se mantiene el tuyo: {0}",
   "migrated from {0}": "migrado desde {0}",
+  "removed env.SKUIZOPS_DEFAULT_AGENT, it does nothing with an agent set": "se quitó env.SKUIZOPS_DEFAULT_AGENT, no hace nada con un agente puesto",
   "added {0} rules": "{0} reglas agregadas",
   "fix .claude/settings.json (invalid JSON) and re-run": "arregla .claude/settings.json (JSON inválido) y vuelve a ejecutar",
   "fix ~/.claude/settings.json (invalid JSON) and re-run": "arregla ~/.claude/settings.json (JSON inválido) y vuelve a ejecutar",
@@ -119,6 +120,12 @@ export const ES = {
   "Your last one is still there: claude --continue": "La anterior sigue ahí: claude --continue",
   "Open it with: claude": "Ábrelo con: claude",
   "Commit the setup on a work branch: {0}": "Haz commit del setup en una rama de trabajo: {0}",
+
+  // the 30 s blank start
+  'This project sets "env" in {0}. With lemon and ponytail on, a Claude Code bug then leaves the screen blank for 30 s on every start.': 'Este proyecto define "env" en {0}. Con lemon y ponytail activos, un bug de Claude Code deja la pantalla en blanco 30 s en cada arranque.',
+  "Turn ponytail off in this project, only for you? [Y/n]": "¿Apagar ponytail en este proyecto, solo para ti? [S/n]",
+  "Start time": "Arranque",
+  "ponytail off here, only for you": "ponytail apagado aquí, solo para ti",
 
   // the setup's pull request
   "Pull request": "Pull request",
@@ -177,7 +184,7 @@ export const ES = {
   "{0} of {1} missing from {2}: run {3} from {4}": "faltan {0} de {1} en {2}: ejecuta {3} desde {4}",
   '{0} in ~/.claude/settings.json has no "$defaults", so it replaces the built-in entries: run {1}, which adds it': '{0} en ~/.claude/settings.json no tiene "$defaults" y reemplaza las entradas propias de Claude Code: ejecuta {1}, que lo agrega',
   "start time": "arranque",
-  'Claude starts with a blank screen for 30 s, a Claude Code bug when a project sets "env" and ponytail is on: move "env" from {0} to ~/.claude/settings.json': 'Claude abre con la pantalla en blanco 30 s, un bug de Claude Code cuando el proyecto define "env" y ponytail está activo: mueve "env" de {0} a ~/.claude/settings.json',
+  'blank screen for 30 s on every start, a Claude Code bug with "env" in {0} and ponytail on: run {1}, which fixes it': 'pantalla en blanco 30 s en cada arranque, un bug de Claude Code con "env" en {0} y ponytail activo: ejecuta {1}, que lo arregla',
   "off: turn it on in ~/.claude/settings.json (README, Sandbox)": "apagado: se activa en ~/.claude/settings.json (README, Sandbox)",
   "no workflow runs verify on pull requests: the create-verification-skill skill adds one": "ningún workflow ejecuta verify en los pull requests: la skill create-verification-skill agrega uno",
   "core.hooksPath is not .githooks": "core.hooksPath no es .githooks",

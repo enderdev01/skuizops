@@ -12,7 +12,7 @@ import { setupCodex, withoutLemon } from "./codex.mjs";
 import { setLang, tr } from "./lang.mjs";
 import { saveJson } from "./save-json.mjs";
 import { ask, busy, closePanel, dim, interactive, intro, isYes, MARK, menu, openPanel, out, paint, step } from "./ui.mjs";
-import { bareAutoMode, check } from "../plugins/skuizops/scripts/check.mjs";
+import { bareAutoMode, check, PONYTAIL, slowStart } from "../plugins/skuizops/scripts/check.mjs";
 import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { commitHint, installHooks, pendingSetup, SETUP_COMMIT, sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { applyRuleset, realExec, rulesetState } from "../plugins/skuizops/scripts/publish.mjs";
@@ -62,9 +62,18 @@ export function setLemonAgent(root) {
       settings = null;
     }
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) return { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" };
-    if (settings.agent === LEMON) return { status: "skip", message: "already set" };
-    if (settings.agent !== undefined && settings.agent !== OLD_LEMON) return { status: "skip", message: `kept your agent ${settings.agent}` };
     if (settings.agent === undefined && settings.env?.SKUIZOPS_DEFAULT_AGENT === "none") return { status: "skip", message: "none, by choice (env.SKUIZOPS_DEFAULT_AGENT)" };
+    // With an agent set our key does nothing, and any "env" in a project can cost 30 s on every start (slowStart).
+    const stale = settings.agent !== undefined && settings.env?.SKUIZOPS_DEFAULT_AGENT !== undefined;
+    if (stale) {
+      delete settings.env.SKUIZOPS_DEFAULT_AGENT;
+      if (!Object.keys(settings.env).length) delete settings.env;
+    }
+    if (settings.agent !== undefined && settings.agent !== OLD_LEMON) {
+      if (!stale) return { status: "skip", message: settings.agent === LEMON ? "already set" : `kept your agent ${settings.agent}` };
+      writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+      return { status: "ok", message: "removed env.SKUIZOPS_DEFAULT_AGENT, it does nothing with an agent set" };
+    }
   }
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(file, `${JSON.stringify({ ...settings, agent: LEMON }, null, 2)}\n`);
@@ -403,8 +412,8 @@ const addSkills = (skills, { home, exec }) => step("Recommended skills", async (
 
 // What is left of the project's settings without the keys the setup writes.
 const theirs = (text) => {
-  const { agent, outputStyle, enabledPlugins, permissions: { deny, ...permissions } = {}, ...rest } = JSON.parse(text ?? "{}");
-  return JSON.stringify([permissions, rest]);
+  const { agent, outputStyle, enabledPlugins, env: { SKUIZOPS_DEFAULT_AGENT, ...env } = {}, permissions: { deny, ...permissions } = {}, ...rest } = JSON.parse(text ?? "{}");
+  return JSON.stringify([env, permissions, rest]);
 };
 // The files the setup writes in the project (paths relative to its root), each with a test of a text not committed yet
 // against the committed one (null: none): is every difference ours? An earlier setup may have left them loose.
@@ -482,6 +491,7 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   // Every question comes before the first change, so the rest runs without stopping.
   let github = false;
   let skills = [];
+  let slow = [];
   if (state.folder) {
     say(`  skuizops comes from a folder on this machine, ${tilde(state.folder.path, home)} (${state.folder.version ? `v${state.folder.version}` : "no plugin in it"}), so v${VERSION} never arrives.`);
     say("  From GitHub, new versions reach every project that uses it. The folder itself is not touched.");
@@ -491,13 +501,20 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
     if (["missing", "outdated"].includes(state.github.state)) github = await askGithub(state.github, machine);
     // On an update the menu offers them, so whoever said no is not asked again every time.
     if (!state.installed && (await offerRecommended({ skills: state.missing, isTTY: interactive, ask, say }))) skills = state.missing;
+    // The variables are the project's, so they stay: ponytail goes off instead, in the settings git does not track.
+    const stalls = (dir) => slowStart(home, dir, { setup: true, ponytail: skills.some((s) => s.name === "ponytail") });
+    slow = dirs.filter(stalls);
+    if (slow.length) {
+      say(`  This project sets "env" in .claude/${stalls(slow[0])}. With lemon and ponytail on, a Claude Code bug then leaves the screen blank for 30 s on every start.`);
+      if (/^n/i.test((await ask("  Turn ponytail off in this project, only for you? [Y/n] ")).trim())) slow = [];
+    }
   }
 
   let version = null;
   let failed = false;
   const track = (r) => (failed ||= r.status === "fail");
   const files = root ? setupFiles(root, dirs) : new Map();
-  openPanel(state.installed ? (isNewer(VERSION, state.installed) ? `Updating to v${VERSION}` : "Setting up") : `Installing v${VERSION}`, 11 + (root && interactive ? 1 : 0) + (sub ? 3 : 0) + (github ? 1 : 0) + (skills.length ? 1 : 0) + (onPath("codex") ? 5 : 0));
+  openPanel(state.installed ? (isNewer(VERSION, state.installed) ? `Updating to v${VERSION}` : "Setting up") : `Installing v${VERSION}`, 11 + (root && interactive ? 1 : 0) + (sub ? 3 : 0) + (github ? 1 : 0) + (skills.length ? 1 : 0) + (slow.length ? 1 : 0) + (onPath("codex") ? 5 : 0));
 
   track(await step("Marketplace", async () => {
     if (switchSource) {
@@ -571,6 +588,10 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
 
   if (github) track(await protect(state.github, root, machine));
   if (skills.length) await addSkills(skills, machine);
+  if (slow.length) await step("Start time", async () => {
+    for (const dir of slow) await exec("claude", ["plugin", "disable", PONYTAIL, "--scope", "local"], { cwd: dir });
+    return { status: "ok", text: "ponytail off here, only for you" };
+  });
   track({ status: (await setupCodex({ step, out, MARK, dim }, { home, root, exec })) ? "fail" : "ok" });
 
   // Reported but not tracked: a failed check tells the human what to fix, it is not an installer error.

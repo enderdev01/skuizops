@@ -151,7 +151,7 @@ describe("check", () => {
     assert.equal(s.row("start time"), undefined);
     settings("settings.json", { ...lemon, env: { A: "1" } });
     assert.equal(s.row("start time").status, "fail");
-    assert.match(s.row("start time").text, /from \.claude\/settings\.json to/);
+    assert.match(s.row("start time").text, /"env" in \.claude\/settings\.json .*npx github:enderdev01\/skuizops, which fixes it/);
     ponytail(false);
     assert.equal(s.row("start time"), undefined);
     ponytail(true);
@@ -159,7 +159,7 @@ describe("check", () => {
     assert.equal(s.row("start time"), undefined);
     settings("settings.json", lemon);
     settings("settings.local.json", { env: { A: "1" } });
-    assert.match(s.row("start time").text, /from \.claude\/settings\.local\.json to/);
+    assert.match(s.row("start time").text, /"env" in \.claude\/settings\.local\.json /);
   });
 
   it("only informs about the user's own agent", () => {
