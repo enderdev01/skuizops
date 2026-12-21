@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.2",
   "files": {
     ".githooks/commit-msg": "1ff165d1a9599bd66f046a6a63affeb0ae9b77c9d0c0046e83c974ff5e1f75f4",
     ".githooks/pre-commit": "ff6ce33f4cbebf6664e1d2be9955cea01bb044df2f5657ed182c1fc6ef427ddd",

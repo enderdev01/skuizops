@@ -1,7 +1,4 @@
 {
-  "env": {
-    "SKUIZOPS_DEFAULT_AGENT": "none"
-  },
   "permissions": {
     "deny": [
       "Read(.env)",
