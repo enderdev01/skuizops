@@ -24,6 +24,10 @@ const TASKS = {
 // PREREG-2: a directory whose agents/, skills/, commands/ and output-styles/ replace the plugin text of the run (the "new text" arm).
 const TEXT_FROM = process.env.ABLATION_TEXT_FROM ? resolve(process.env.ABLATION_TEXT_FROM) : null;
 const PLUGINS_DIR = TEXT_FROM ? `plugins-${basename(TEXT_FROM)}` : "plugins"; // one copy per text source: arms run at the same time
+// RESULTS-3: the fix commits no longer reverse cleanly on newer code, so a task can carry its own base instead:
+// tasks/<task>/base-<BASE>/base.patch turns HEAD into the buggy tree, and base-<BASE>/hidden holds HEAD's tests.
+const BASE = process.env.ABLATION_BASE ?? null;
+const taskBase = (task) => join(taskDir(task), BASE ? `base-${BASE}` : "");
 const PLUGIN_TEXT_DIRS = ["agents", "skills", "output-styles", "commands"];
 const EXCLUDES = [".skuizops", "AGENTS.md", "CLAUDE.md", ".claude"].map((p) => `:(exclude)${p}`);
 const SCRIPT_RE = /^plugins\/skuizops\/scripts\/(check|install-hooks|update-check)(\.test)?\.mjs$/;
@@ -222,8 +226,9 @@ export function build(task, cond, rep, root, dir = join(root, "runs", `${task}-$
   mkdirSync(dir, { recursive: true });
   const archive = execFileSync("git", ["-C", SRC, "archive", "HEAD"], { maxBuffer: 1 << 30 });
   if (spawnSync("tar", ["-x", "-C", dir], { input: archive }).status !== 0) throw new Error("tar extract failed");
-  const applied = reverse ? sh(dir, "git", ["apply", "-R"], { input: git(SRC, "show", t.commit, "--format=") }) : { status: 0 };
-  if (applied.status !== 0) throw new Error(`cannot reverse commit ${t.commit}: ${applied.stderr}`);
+  const patch = BASE ? readFileSync(join(taskBase(task), "base.patch")) : git(SRC, "show", t.commit, "--format=");
+  const applied = reverse ? sh(dir, "git", ["apply", ...(BASE ? [] : ["-R"])], { input: patch }) : { status: 0 };
+  if (applied.status !== 0) throw new Error(`cannot build the base of ${task}${BASE ? ` (base-${BASE})` : ` from ${t.commit}`}: ${applied.stderr}`);
   rmSync(join(dir, "eval"), { recursive: true, force: true });
   const settings = join(dir, ".claude", "settings.json");
   mkdirSync(dirname(settings), { recursive: true });
@@ -349,7 +354,7 @@ function auditRun(run, root) {
 
 function runTests(exportDir, task) {
   const dest = join(exportDir, TASKS[task].hiddenDest);
-  const hidden = join(taskDir(task), "hidden");
+  const hidden = join(taskBase(task), "hidden");
   // Stored as *.hidden.mjs so `node --test eval/ablation/` does not pick them up; they run as *.test.mjs next to the code they import.
   const stored = readdirSync(hidden).filter((f) => f.endsWith(".hidden.mjs"));
   const files = stored.map((f) => f.replace(/\.hidden\.mjs$/, ".test.mjs"));
