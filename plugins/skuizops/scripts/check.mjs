@@ -94,16 +94,23 @@ function sandboxRow(home, settings) {
 }
 
 // Claude Code bug (anthropics/claude-code#113630, seen on 2.1.353): "env" in the project's settings, a default agent and a
-// plugin that ships hooks modules, all three, leave the screen blank for 30 s on every start. A row only when it happens.
+// plugin that ships hooks modules, all three, leave the screen blank for 30 s on every start.
+// Returns the settings file whose "env" causes it, null when it does not happen. setup: judge what the installer is about to
+// leave (it sets the agent and drops its own key); ponytail: it is about to install it.
 // shortcut: knows ponytail only, the one the setup offers; read the plugins' manifests if another one ships modules, and
-// delete this row when the bug is fixed.
-function startRow(home, session, { settings }) {
-  const user = readJson(join(home, ".claude", "settings.json"));
-  const local = readJson(join(session, ".claude", "settings.local.json"));
+// delete this when the bug is fixed.
+export const PONYTAIL = "ponytail@ponytail";
+export function slowStart(home, session, { setup = false, ponytail = false } = {}) {
+  const [local, settings, user] = [[session, "settings.local.json"], [session, "settings.json"], [home, "settings.json"]].map(([dir, name]) => readJson(join(dir, ".claude", name)));
   const first = (pick) => [local, settings, user].map(pick).find((v) => v !== undefined);
-  const file = settings?.env ? "settings.json" : local?.env ? "settings.local.json" : null;
-  if (!file || !first((s) => s?.agent) || !first((s) => s?.enabledPlugins?.["ponytail@ponytail"])) return [];
-  return [fail("start time", `Claude starts with a blank screen for 30 s, a Claude Code bug when a project sets "env" and ponytail is on: move "env" from .claude/${file} to ~/.claude/settings.json`)];
+  const optOut = settings?.env?.SKUIZOPS_DEFAULT_AGENT === "none";
+  if (!(first((s) => s?.agent) ?? (setup && !optOut)) || !(first((s) => s?.enabledPlugins?.[PONYTAIL]) ?? ponytail)) return null;
+  if (Object.keys(settings?.env ?? {}).some((key) => !setup || key !== "SKUIZOPS_DEFAULT_AGENT")) return "settings.json";
+  return Object.keys(local?.env ?? {}).length ? "settings.local.json" : null;
+}
+function startRow(home, session) {
+  const file = slowStart(home, session);
+  return file ? [fail("start time", `blank screen for 30 s on every start, a Claude Code bug with "env" in .claude/${file} and ponytail on: run ${INSTALL}, which fixes it`)] : [];
 }
 
 // CI runs the same verify on every PR, whatever the session did; /skuizops:publish makes it a required check.
@@ -174,7 +181,7 @@ export function check({ project, session = project, home = homedir(), env = proc
   const installed = readJson(join(home, ".claude", "plugins", "installed_plugins.json"))?.plugins;
   const old = oldNames(project, home, config, installed);
   const where = real(project) === real(session) ? undefined : session;
-  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version, latest), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), ...startRow(home, session, config), sandboxRow(home, config.settings)];
+  const claudeOnly = host === "codex" ? [] : [pluginRow(home, session, version, latest), agentRow(config, pluginRoot, where), denyRow(config, where), autoModeRow(home), ...startRow(home, session), sandboxRow(home, config.settings)];
   return [
     ...rootRow(project, session),
     ...claudeOnly,
