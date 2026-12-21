@@ -51,5 +51,10 @@
       "Edit(~/.config/git/**)",
       "Edit(~/.config/gh/**)"
     ]
-  }
+  },
+  "enabledPlugins": {
+    "skuizops@juicebar": true
+  },
+  "agent": "skuizops:lemon",
+  "outputStyle": "brief"
 }
