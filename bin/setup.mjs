@@ -4,13 +4,13 @@
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { setupCodex } from "./codex.mjs";
 import { check, format } from "../plugins/skuizops/scripts/check.mjs";
 import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
-import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
+import { commitHint, HOOK_PATHS, installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
 import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
 
@@ -461,6 +461,8 @@ async function main() {
     process.exit(1);
   }
   out(green("All set"));
+  const hint = root && commitHint(root, [...pluginDirs.flatMap((d) => ["settings.json", `output-styles/${OUTPUT_STYLE}.md`].map((f) => join(relative(real(root), real(d)), ".claude", f))), ...HOOK_PATHS]);
+  if (hint) out(dim(hint));
 
   if (process.env.CLAUDECODE) {
     out("Exit Claude and run `claude --continue` to load the update.");
