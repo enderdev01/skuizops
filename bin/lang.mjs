@@ -116,8 +116,15 @@ export const ES = {
   "skuizops v{0} is ready to use in this project": "skuizops v{0} está listo para usar en este proyecto",
   "skuizops v{0} is installed. Still to fix: {1}": "skuizops v{0} está instalado. Falta arreglar: {1}",
   "Exit Claude and open it again: new sessions start with lemon.": "Sal de Claude y vuelve a abrirlo: las sesiones nuevas empiezan con lemon.",
-  "Opening a new Claude session, with lemon.": "Abro una sesión nueva de Claude, con lemon.",
-  "Your last one is still there: claude --continue": "La anterior sigue ahí: claude --continue",
+  "Files of yours without a commit, left as they were: {0}": "Archivos tuyos sin commit, quedaron como estaban: {0}",
+  "What now?": "¿Y ahora?",
+  "You can start Claude now, with lemon.": "Ya puedes iniciar Claude, con lemon.",
+  "See the pull request": "Ver el pull request",
+  "Opens it in the browser and comes back here": "Lo abre en el navegador y vuelve aquí",
+  "The browser did not open. The pull request: {0}": "No se abrió el navegador. El pull request: {0}",
+  "Start Claude": "Iniciar Claude",
+  "A new session. Your last one is still in: claude --continue": "Una sesión nueva. La anterior sigue en: claude --continue",
+  "Start it later with: claude": "Inícialo después con: claude",
   "Open it with: claude": "Ábrelo con: claude",
   "Commit the setup on a work branch: {0}": "Haz commit del setup en una rama de trabajo: {0}",
 
@@ -137,6 +144,10 @@ export const ES = {
   opened: "abierto",
   "What the skuizops v{0} setup wrote in this project: git hooks, guards and agent settings.": "Lo que escribió el setup de skuizops v{0} en este proyecto: hooks de git, guards y ajustes de los agentes.",
   "Review and merge the pull request of the setup: {0}": "Revisa y mergea el pull request del setup: {0}",
+  "You are now on the branch {0}. After the merge: {1}": "Ahora estás en la rama {0}. Después del merge: {1}",
+  "You are on the branch {0}, with the setup committed only on this machine.": "Estás en la rama {0}, con el commit del setup solo en esta máquina.",
+  "To push it, with your other commits on that branch: {0}": "Para subirlo, junto con tus otros commits de esa rama: {0}",
+  "The pull request of the setup is not open. To open it: {0}": "El pull request del setup no está abierto. Para abrirlo: {0}",
 
   // git hooks (install-hooks.mjs)
   "Installed {0}": "Instalado {0}",

@@ -72,7 +72,7 @@ Al instalar o actualizar, primero hace todas las preguntas y después trabaja si
 - si tienes `codex` instalado, configura también skuizops para Codex (ver [Codex](#codex));
 - evita un bug de Claude Code que deja la pantalla en blanco 30 segundos al abrir, cuando el proyecto define `env`, tiene a `lemon` y usa ponytail. Si la causa es una clave vieja de skuizops, la quita solo. Si `env` es de tu proyecto, no lo toca: pregunta si apaga ponytail ahí, solo para ti;
 - hace commit de lo que escribió en la rama `feat/skuizops-setup`, la sube y abre su pull request contra la rama en la que estabas, para que nada quede suelto. Te quedas en esa rama hasta que lo mergees. Solo incluye lo suyo: si uno de esos archivos tiene además cambios tuyos, no hace commit y te deja el comando para el resto. Si tu rama tiene commits sin subir, o ya es `feat/`, `fix/` o `hotfix/`, hace el commit y no sube nada. En un pipe o en CI no hace commit;
-- dice que está listo para usar, o qué falta arreglar, y abre una sesión nueva de Claude Code, ya con `lemon`. No envía ningún mensaje, así que no consume tu plan. Tu sesión anterior sigue en `claude --continue`.
+- dice que está listo para usar, o qué falta arreglar, y lo que queda pendiente: el pull request por mergear, la rama en la que estás y tus archivos sin commit. Termina en un menú para ver el pull request, iniciar Claude Code con `lemon` o salir. Claude solo se abre si lo eliges, en una sesión nueva y sin mensaje, así que no consume tu plan. Tu sesión anterior sigue en `claude --continue`.
 
 Para actualizar, ejecuta el mismo comando otra vez. Con `"prefersReducedMotion": true` en `~/.claude/settings.json`, o con `NO_COLOR`, no hay animación.
 

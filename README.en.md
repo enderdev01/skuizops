@@ -71,7 +71,7 @@ When it installs or updates, every question comes first and then it works withou
 - when `codex` is installed, sets skuizops up for Codex too (see [Codex](#codex));
 - avoids a Claude Code bug that leaves the screen blank for 30 seconds on start, when the project sets `env`, has `lemon` and uses ponytail. When an old skuizops key is the cause, it removes it by itself. When `env` belongs to your project, it does not touch it: it asks whether to turn ponytail off there, only for you;
 - commits what it wrote on the `feat/skuizops-setup` branch, pushes it and opens its pull request against the branch you were on, so nothing is left loose. You stay on that branch until you merge it. It only includes its own changes: when one of those files also has edits of yours, it commits nothing and leaves you the command for the rest. When your branch has commits you have not pushed, or already is a `feat/`, `fix/` or `hotfix/` one, it commits and pushes nothing. In a pipe or in CI it does not commit;
-- says it is ready to use, or what is left to fix, and opens a new Claude Code session, already with `lemon`. It sends no message, so it uses none of your plan. Your last session is still in `claude --continue`.
+- says it is ready to use, or what is left to fix, and what is pending: the pull request to merge, the branch you are on and your files without a commit. It ends in a menu to see the pull request, start Claude Code with `lemon` or exit. Claude opens only when you pick it, in a new session and without a message, so it uses none of your plan. Your last session is still in `claude --continue`.
 
 To update, run the same command again. With `"prefersReducedMotion": true` in `~/.claude/settings.json`, or with `NO_COLOR`, there is no animation.
 

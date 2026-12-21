@@ -2,7 +2,7 @@
 // One-command setup for a human: npx github:enderdev01/skuizops
 // In a terminal it opens a menu: install or update, check, protect the branches on GitHub, add skills, uninstall. The setup
 // itself installs the plugin for this project (project scope), turns on its auto-update, sets the git hooks, the trust entry
-// and the settings, then opens Claude Code. ui.mjs draws it, lang.mjs translates it.
+// and the settings, then says what is left to do and offers to start Claude Code. ui.mjs draws it, lang.mjs translates it.
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -357,7 +357,7 @@ const runWatched = (cmd, args, cwd, seen) =>
 // Opens Claude Code in this terminal and ends with it.
 const openClaude = (args) => new Promise((resolve) => spawn("claude", args, { stdio: "inherit" }).on("error", () => resolve(1)).on("exit", (code) => resolve(code ?? 0)));
 // What the flow touches outside its own files. Tests pass their own.
-const MACHINE = { home: homedir(), env: process.env, exec: (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), github: realExec, watch: runWatched, open: openClaude, ask, interactive };
+const MACHINE = { home: homedir(), env: process.env, exec: (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), github: realExec, watch: runWatched, open: openClaude, ask, menu, interactive };
 
 const settle = ({ status, message }) => {
   if (status === "fail") throw new Error(message);
@@ -455,7 +455,7 @@ async function withUserEdits(root, files, exec) {
 const theirEdits = (found) => `${found.join(", ")} also has edits of yours, commit it yourself`;
 
 // Commits what the setup wrote on a work branch and opens its pull request, so nothing stays loose in the project.
-// Returns { status, text, url? }. It never publishes what is not the setup's: edits of the user in the same files, or
+// Returns { status, text, url?, left? }; left is what the human still has to do about it. It never publishes what is not the setup's: edits of the user in the same files, or
 // commits the remote does not have yet.
 async function deliver(root, files, repo, { exec, github: gh }) {
   const git = gitIn(root, exec);
@@ -474,20 +474,59 @@ async function deliver(root, files, repo, { exec, github: gh }) {
   await git("add", "-N", "--", ...specs);
   await git("commit", "-q", "-m", SETUP_COMMIT, "--", ...specs);
   const done = `committed on ${branch || current}`;
-  if (!pushed) return { status: "ok", text: done };
+  if (!pushed) {
+    const on = branch || current;
+    const remotes = (await git("remote")).split("\n").filter(Boolean);
+    const to = remotes.find((r) => r === "origin") ?? remotes[0];
+    // Not run here: it also publishes commits of the user.
+    const push = to ? [`To push it, with your other commits on that branch: git push -u ${to} ${on}`] : [];
+    return { status: "ok", text: done, left: [`You are on the branch ${on}, with the setup committed only on this machine.`, ...push] };
+  }
   try {
     await git("push", "-q", "-u", remote, branch);
     const body = tr(`What the skuizops v${VERSION} setup wrote in this project: git hooks, guards and agent settings.`);
     const url = (await gh("gh", ["pr", "create", "--base", base, "--title", SETUP_COMMIT, "--body", body], { cwd: root })).stdout.trim();
-    return { status: "ok", text: "opened", url };
+    const left = [`Review and merge the pull request of the setup: ${url}`, `You are now on the branch ${branch}. After the merge: git switch ${current} && git pull`];
+    return { status: "ok", text: "opened", url, left };
   } catch (error) {
-    return { status: "fail", text: `${done}, but its pull request failed`, details: [firstErrorLine(error.stderr || error.message)] };
+    const left = [`The pull request of the setup is not open. To open it: git push -u ${remote} ${branch} && gh pr create --base ${base} --fill`];
+    return { status: "fail", text: `${done}, but its pull request failed`, details: [firstErrorLine(error.stderr || error.message)], left };
+  }
+}
+
+// How many files have changes without a commit that are not the setup's.
+async function looseFiles(root, files, exec) {
+  const others = [...files.keys()].map((f) => `:(exclude,literal)${f}`);
+  return (await gitIn(root, exec)("status", "--porcelain", "-uall", "--", ".", ...others)).split("\n").filter(Boolean).length;
+}
+
+// The last screen. Claude starts only when the human picks it: opening it at once hid what the setup had just said.
+async function finish(url, root, { github: gh, open, menu }) {
+  const view = {
+    title: "What now?",
+    status: [[[null, "You can start Claude now, with lemon."]]],
+    items: [
+      ...(url ? [{ value: "pr", label: "See the pull request", hint: "Opens it in the browser and comes back here" }] : []),
+      { value: "claude", label: "Start Claude", hint: "A new session. Your last one is still in: claude --continue" },
+      { value: "exit", label: "Exit", hint: "Start it later with: claude" },
+    ],
+    picture: false,
+  };
+  for (;;) {
+    const pick = await menu(view);
+    if (pick === "claude") return open([]);
+    if (pick !== "pr") return 0;
+    try {
+      await gh("gh", ["pr", "view", url, "--web"], { cwd: root });
+    } catch {
+      out(`The browser did not open. The pull request: ${url}`);
+    }
   }
 }
 
 // Returns the exit code.
 export async function install({ cwd, root, project, sub, dirs }, state, machine = MACHINE) {
-  const { home, env: vars, exec, watch, open, ask, interactive } = machine;
+  const { home, env: vars, exec, watch, ask, interactive } = machine;
   // Every question comes before the first change, so the rest runs without stopping.
   let github = false;
   let skills = [];
@@ -612,12 +651,14 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   }
   // Said here, not by a Claude session: that costs plan usage, and one that continues old work answers about that work.
   out(bad.length ? paint("yellow", tr(`skuizops v${version} is installed. Still to fix: ${bad.join(", ")}`)) : paint("green", tr(`skuizops v${version} is ready to use in this project`)));
-  if (pr?.url) out(`Review and merge the pull request of the setup: ${pr.url}`);
+  for (const line of pr?.left ?? []) out(`${MARK.skip} ${tr(line)}`);
   // The command leaves out what holds edits of the user, so pasting it never commits them.
   const edited = root ? await withUserEdits(root, files, exec) : [];
-  if (edited.length && !pr) say(theirEdits(edited));
+  if (edited.length) say(theirEdits(edited));
   const hint = root && commitHint(root, [...files.keys()].filter((f) => !edited.includes(f)));
   if (hint) say(hint);
+  const loose = root && interactive ? await looseFiles(root, files, exec) : 0;
+  if (loose) out(`${MARK.skip} ${tr(`Files of yours without a commit, left as they were: ${loose}`)}`);
 
   if (vars.CLAUDECODE) {
     out("Exit Claude and open it again: new sessions start with lemon.");
@@ -627,9 +668,8 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
     out("Open it with: claude");
     return 0;
   }
-  out("Opening a new Claude session, with lemon.");
-  say("Your last one is still there: claude --continue");
-  return open([]);
+  out("");
+  return finish(pr?.url, root, machine);
 }
 
 const remove = async () => (await import("./uninstall.mjs")).uninstall({ step, out, MARK, dim, openPanel, closePanel });
