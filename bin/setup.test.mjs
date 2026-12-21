@@ -349,6 +349,14 @@ describe("setOutputStyle", () => {
     assert.equal(setOutputStyle(root, h, source).status, "ok");
     assert.equal(readFileSync(file, "utf8"), '{\n  "outputStyle": "brief"\n}\n');
   });
+  it("keeps a brief.md that is already there", () => {
+    const { root, h } = setup();
+    const style = join(root, ".claude", "output-styles", "brief.md");
+    mkdirSync(join(style, ".."), { recursive: true });
+    writeFileSync(style, "my edit");
+    assert.equal(setOutputStyle(root, h, source).status, "ok");
+    assert.equal(readFileSync(style, "utf8"), "my edit");
+  });
   for (const where of ["home", "project", "local"]) {
     it(`keeps a style already set in the ${where} settings`, () => {
       const { root, h, file } = setup({ [where]: '{"outputStyle":"mine"}' });
@@ -671,7 +679,11 @@ describe("install", () => {
     assert.equal(git("branch", "--show-current"), "develop");
     assert.equal(git("log", "--all", "--format=%s"), "first");
     assert.match(text, /settings\.json also has edits of yours/);
-    assert.match(text, /Commit the setup on a work branch: /);
+    const hint = text.split("\n").find((l) => l.includes("Commit the setup on a work branch: "));
+    assert.ok(hint.includes(".githooks/pre-commit") && !hint.includes("settings.json"), hint);
+    const piped = await go({ ...f, m: { ...f.m, interactive: false } });
+    assert.match(piped.text, /settings\.json also has edits of yours/);
+    assert.ok(!/Commit the setup on a work branch: .*settings\.json/.test(piped.text), piped.text);
   });
 
   it("keeps an edit of the user that is only staged", async () => {
@@ -698,6 +710,9 @@ describe("install", () => {
     assert.equal(git("log", "--all", "--format=%s"), "first");
     assert.equal(git("diff", "--cached", "--name-only"), "");
     assert.match(text, /Commit the setup on a work branch: /);
+    git("config", "commit.gpgsign", "false");
+    await go(f);
+    assert.equal(git("status", "--porcelain"), "", "the next run finishes it");
   });
 
   it("commits without pushing when the branch has commits GitHub lacks, or is a work branch", async () => {

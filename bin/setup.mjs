@@ -178,8 +178,10 @@ export function setOutputStyle(root, home = homedir(), source = new URL("../plug
     .map((f) => (existsSync(f) ? readJson(f)?.outputStyle : undefined))
     .find((v) => v !== undefined);
   if (chosen !== undefined) return { status: "skip", message: `kept your output style ${chosen}` };
-  mkdirSync(join(root, ".claude", "output-styles"), { recursive: true });
-  writeFileSync(join(root, ".claude", "output-styles", `${OUTPUT_STYLE}.md`), readFileSync(source));
+  const style = join(root, ".claude", "output-styles", `${OUTPUT_STYLE}.md`);
+  mkdirSync(dirname(style), { recursive: true });
+  // One that is already there may hold edits of the user: the uninstall only removes it unedited.
+  if (!existsSync(style)) writeFileSync(style, readFileSync(source));
   writeFileSync(file, `${JSON.stringify({ ...settings, outputStyle: OUTPUT_STYLE }, null, 2)}\n`);
   return { status: "ok", message: "set" };
 }
@@ -420,21 +422,40 @@ function setupFiles(root, dirs) {
 }
 const PACKAGE_FILES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 
+const gitIn = (root, exec) => async (...args) => (await exec("git", args, { cwd: root, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } })).stdout;
+
+// The files of the setup whose uncommitted changes are not all ours. The staged version counts too: a commit replaces it.
+async function withUserEdits(root, files, exec) {
+  const git = gitIn(root, exec);
+  const found = [];
+  for (const file of pendingSetup(root, [...files.keys()])?.specs ?? []) {
+    const [was, staged] = await Promise.all(["HEAD", ""].map((at) => git("show", `${at}:${file}`).catch(() => null)));
+    const ours = (text) => {
+      try {
+        return text === was || files.get(file)(was, text);
+      } catch {
+        return false; // invalid JSON
+      }
+    };
+    const path = join(root, file);
+    // An empty staged version is what `git add -N` leaves.
+    if (!existsSync(path) || !ours(readFileSync(path, "utf8")) || (staged && !ours(staged))) found.push(file);
+  }
+  return found;
+}
+const theirEdits = (found) => `${found.join(", ")} also has edits of yours, commit it yourself`;
+
 // Commits what the setup wrote on a work branch and opens its pull request, so nothing stays loose in the project.
 // Returns { status, text, url? }. It never publishes what is not the setup's: edits of the user in the same files, or
 // commits the remote does not have yet.
 async function deliver(root, files, repo, { exec, github: gh }) {
-  const git = async (...args) => (await exec("git", args, { cwd: root, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } })).stdout;
+  const git = gitIn(root, exec);
   const pending = pendingSetup(root, [...files.keys()]);
   if (!pending) return { status: "skip", text: "nothing to commit" };
   if (!(await git("rev-parse", "--verify", "-q", "HEAD").catch(() => ""))) return { status: "skip", text: "the repo has no commits yet" };
   const { specs, current, branch } = pending;
-  for (const file of specs) {
-    // The commit replaces the staged version too, so an edit that is only there would be lost.
-    const [was, staged] = await Promise.all(["HEAD", ""].map((at) => git("show", `${at}:${file}`).catch(() => null)));
-    const ours = (text) => text === was || files.get(file)(was, text);
-    if (!ours(readFileSync(join(root, file), "utf8")) || (staged !== null && !ours(staged))) return { status: "skip", text: `${file} also has edits of yours, commit it yourself` };
-  }
+  const edited = await withUserEdits(root, files, exec);
+  if (edited.length) return { status: "skip", text: theirEdits(edited) };
   // On a work branch the commit goes out with that branch's own pull request.
   const config = async (key) => (await git("config", `branch.${current}.${key}`).catch(() => "")).trim();
   const pushed = branch && repo && (await git("merge-base", "--is-ancestor", "HEAD", "@{upstream}").then(() => true, () => false));
@@ -571,7 +592,10 @@ export async function install({ cwd, root, project, sub, dirs }, state, machine 
   // Said here, not by a Claude session: that costs plan usage, and one that continues old work answers about that work.
   out(bad.length ? paint("yellow", tr(`skuizops v${version} is installed. Still to fix: ${bad.join(", ")}`)) : paint("green", tr(`skuizops v${version} is ready to use in this project`)));
   if (pr?.url) out(`Review and merge the pull request of the setup: ${pr.url}`);
-  const hint = root && commitHint(root, [...files.keys()]);
+  // The command leaves out what holds edits of the user, so pasting it never commits them.
+  const edited = root ? await withUserEdits(root, files, exec) : [];
+  if (edited.length && !pr) say(theirEdits(edited));
+  const hint = root && commitHint(root, [...files.keys()].filter((f) => !edited.includes(f)));
   if (hint) say(hint);
 
   if (vars.CLAUDECODE) {
