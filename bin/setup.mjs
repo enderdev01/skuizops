@@ -404,8 +404,8 @@ const theirs = (text) => {
   const { agent, outputStyle, enabledPlugins, permissions: { deny, ...permissions } = {}, ...rest } = JSON.parse(text ?? "{}");
   return JSON.stringify([permissions, rest]);
 };
-// The files the setup writes in the project (paths relative to its root), each with a test that compares the committed text
-// (null: none) with the current one: is everything not committed yet ours? An earlier setup may have left them loose.
+// The files the setup writes in the project (paths relative to its root), each with a test of a text not committed yet
+// against the committed one (null: none): is every difference ours? An earlier setup may have left them loose.
 function setupFiles(root, dirs) {
   const style = readFileSync(new URL(`../plugins/skuizops/output-styles/${OUTPUT_STYLE}.md`, import.meta.url), "utf8");
   return new Map([
@@ -414,8 +414,8 @@ function setupFiles(root, dirs) {
       [join(dir, "output-styles", `${OUTPUT_STYLE}.md`), (was, now) => now === style],
     ]),
     [".codex/config.toml", (was, now) => withoutLemon(was ?? "") === withoutLemon(now)],
-    // installHooks() backs up the user's edits of these before it replaces them.
-    ...[...sources().map((s) => s.rel), ".githooks/.skuizops.json"].map((rel) => [rel, () => true]),
+    ...sources().map(({ from, rel }) => [rel, (was, now) => now === readFileSync(from, "utf8")]),
+    [".githooks/.skuizops.json", () => true],
   ]);
 }
 const PACKAGE_FILES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
@@ -430,15 +430,18 @@ async function deliver(root, files, repo, { exec, github: gh }) {
   if (!(await git("rev-parse", "--verify", "-q", "HEAD").catch(() => ""))) return { status: "skip", text: "the repo has no commits yet" };
   const { specs, current, branch } = pending;
   for (const file of specs) {
-    const was = await git("show", `HEAD:${file}`).catch(() => null);
-    if (!files.get(file)(was, readFileSync(join(root, file), "utf8"))) return { status: "skip", text: `${file} also has edits of yours, commit it yourself` };
+    // The commit replaces the staged version too, so an edit that is only there would be lost.
+    const [was, staged] = await Promise.all(["HEAD", ""].map((at) => git("show", `${at}:${file}`).catch(() => null)));
+    const ours = (text) => text === was || files.get(file)(was, text);
+    if (!ours(readFileSync(join(root, file), "utf8")) || (staged !== null && !ours(staged))) return { status: "skip", text: `${file} also has edits of yours, commit it yourself` };
   }
   // On a work branch the commit goes out with that branch's own pull request.
   const config = async (key) => (await git("config", `branch.${current}.${key}`).catch(() => "")).trim();
   const pushed = branch && repo && (await git("merge-base", "--is-ancestor", "HEAD", "@{upstream}").then(() => true, () => false));
   const [remote, base] = pushed ? [await config("remote"), (await config("merge")).replace("refs/heads/", "")] : [];
   if (branch) await git("switch", "-q", "-c", branch);
-  await git("add", "--", ...specs);
+  // -N: git learns the new files without staging anything, so a commit that fails leaves nothing in the user's next one.
+  await git("add", "-N", "--", ...specs);
   await git("commit", "-q", "-m", SETUP_COMMIT, "--", ...specs);
   const done = `committed on ${branch || current}`;
   if (!pushed) return { status: "ok", text: done };

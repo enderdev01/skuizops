@@ -674,6 +674,32 @@ describe("install", () => {
     assert.match(text, /Commit the setup on a work branch: /);
   });
 
+  it("keeps an edit of the user that is only staged", async () => {
+    for (const [file, text] of [[settingsFile, '{"env":{"A":"mine"}}'], [".githooks/pre-commit", "mine"]]) {
+      const f = machine({ from: null, interactive: true });
+      const git = onDevelop(f, { [file]: "{}" });
+      writeFileSync(join(f.project, file), text);
+      git("add", file);
+      writeFileSync(join(f.project, file), "{}");
+      const { text: printed } = await go(f);
+      assert.equal(git("show", `:${file}`), text);
+      assert.equal(git("log", "--all", "--format=%s"), "first");
+      assert.ok(printed.includes(`${file} also has edits of yours`), printed);
+    }
+  });
+
+  it("stages nothing when the commit fails", async () => {
+    const f = machine({ from: null, interactive: true });
+    const git = onDevelop(f, { [settingsFile]: "{}" });
+    git("config", "commit.gpgsign", "true");
+    git("config", "gpg.program", "false");
+    const { code, text } = await go(f);
+    assert.equal(code, 0, text);
+    assert.equal(git("log", "--all", "--format=%s"), "first");
+    assert.equal(git("diff", "--cached", "--name-only"), "");
+    assert.match(text, /Commit the setup on a work branch: /);
+  });
+
   it("commits without pushing when the branch has commits GitHub lacks, or is a work branch", async () => {
     for (const branch of ["develop", "feat/mine"]) {
       const f = machine({ from: null, interactive: true });
