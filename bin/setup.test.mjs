@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firstErrorLine, hasPlaywright, hasUserPlugin, hasWebUi, install, installRecommended, keepAutoModeDefaults, look, menuView, missingSkills, offerRecommended, pickMarketplaceAction, pickPluginAction, place, playwrightInstallCommand, pluginHere, pluginVersion, recommendedSkills, savedLang, saveLang, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, staleFolder, useGithub, VERSION } from "./setup.mjs";
-import { setLang } from "./lang.mjs";
+import { setLang, tr } from "./lang.mjs";
 import { io } from "./ui.mjs";
 import { addedTo, DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
 
@@ -521,7 +521,7 @@ describe("menuView", () => {
 
 // The whole flow on a throwaway repo and home, with claude, gh and codex faked: nothing of this machine is touched.
 describe("install", () => {
-  const machine = ({ from = VERSION, folder = null, interactive = false, answers = {}, github = "ok", settings = {}, plugins = [], prError = null } = {}) => {
+  const machine = ({ from = VERSION, folder = null, interactive = false, answers = {}, github = "ok", settings = {}, plugins = [], prError = null, picks = ["claude"] } = {}) => {
     const home = tmp("flow-home-");
     const project = tmp("flow-proj-");
     execFileSync("git", ["init", "-q", project]);
@@ -551,13 +551,16 @@ describe("install", () => {
         if (prError) throw new Error(prError);
         return { stdout: "https://github.com/o/r/pull/7\n" };
       }
+      if (text.endsWith("--web")) calls.push(text);
       return { stdout: "[]" };
     };
+    const menus = [];
+    const menu = async (view) => (menus.push(view), picks[menus.length - 1] ?? null);
     const ask = async (question) => {
       asked.push(question.trim());
       return Object.entries(answers).find(([key]) => question.includes(key))?.[1] ?? "";
     };
-    return { home, project, read, calls, asked, m: { home, env: {}, exec, github: gh, watch: async () => {}, open: async (args) => (calls.push(["open claude", ...args].join(" ")), 0), ask, interactive } };
+    return { home, project, read, calls, asked, menus, m: { home, env: {}, exec, github: gh, watch: async () => {}, open: async (args) => (calls.push(["open claude", ...args].join(" ")), 0), ask, menu, interactive } };
   };
   const go = async (f) => {
     const printed = [];
@@ -592,7 +595,7 @@ describe("install", () => {
     assert.match(text, /✓ trusted project/);
   });
 
-  it("ends by saying it is ready, and opens Claude without a message that would cost usage or ask anything", async () => {
+  it("ends by saying it is ready, and starts Claude when picked, without a message that would cost usage", async () => {
     const f = machine({ from: null, interactive: true });
     const { text } = await go(f);
     assert.equal(f.calls.at(-1), "open claude");
@@ -656,6 +659,27 @@ describe("install", () => {
     assert.match(text, /Review and merge the pull request of the setup: https:\/\/github\.com\/o\/r\/pull\/7/);
     assert.ok(!text.includes("Commit the setup on a work branch"), text);
     assert.equal(f.calls.at(-1), "open claude");
+  });
+
+  it("ends in a menu with what is pending, and starts Claude only when picked", async () => {
+    setLang("es");
+    try {
+      const f = machine({ from: null, interactive: true, picks: ["pr", "exit"] });
+      onDevelop(f);
+      writeFileSync(join(f.project, "a.txt"), "mine");
+      writeFileSync(join(f.project, "b.txt"), "mine");
+      const { code, text } = await go(f);
+      assert.equal(code, 0, text);
+      assert.match(text, /Revisa y mergea el pull request del setup: https:\/\/github\.com\/o\/r\/pull\/7/);
+      assert.match(text, /Ahora estás en la rama feat\/skuizops-setup\. Después del merge: git switch develop && git pull/);
+      assert.match(text, /Archivos tuyos sin commit, quedaron como estaban: 2/);
+      assert.deepEqual(f.menus.map((m) => m.items.map((i) => i.value)), [["pr", "claude", "exit"], ["pr", "claude", "exit"]], "back in the menu after the browser");
+      for (const s of [f.menus[0].title, f.menus[0].status[0][0][1], ...f.menus[0].items.flatMap((i) => [i.label, i.hint])]) assert.notEqual(tr(s), s);
+      assert.equal(f.calls.at(-1), "gh pr view https://github.com/o/r/pull/7 --web");
+      assert.ok(!f.calls.includes("open claude"));
+    } finally {
+      setLang("en");
+    }
   });
 
   const PONYTAIL_ON = { enabledPlugins: { "skuizops@juicebar": true, "ponytail@ponytail": true } };
@@ -793,7 +817,8 @@ describe("install", () => {
       assert.equal(git("status", "--porcelain"), "");
       assert.equal(git("ls-remote", "--heads", "origin").split("\n").length, 1);
       assert.ok(!f.calls.some((c) => c.startsWith("gh pr")), f.calls.join("\n"));
-      assert.ok(text.includes(`committed on ${on}`), text);
+      assert.ok(text.includes(`The setup is committed on ${on}, only on this machine`), text);
+      assert.deepEqual(f.menus[0].items.map((i) => i.value), ["claude", "exit"]);
     }
   });
 
@@ -805,6 +830,7 @@ describe("install", () => {
     assert.equal(git("status", "--porcelain"), "");
     assert.match(text, /committed on feat\/skuizops-setup, but its pull request failed/);
     assert.match(text, /GraphQL error: no/);
+    assert.match(text, /To open it: git push -u origin feat\/skuizops-setup && gh pr create --base develop --fill/);
   });
 
   it("a stale local folder: moves to GitHub on Enter, and the new version arrives", async () => {

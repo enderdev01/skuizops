@@ -264,23 +264,24 @@ export function menuFrame({ title, status, items, index, level }, t, width, pict
 
 // items: [{ value, label, hint }]. Returns the chosen value, or null when the human leaves.
 // Moving the selection redraws at once and never animates: only the juice behind it moves.
-export async function menu({ title, status, items, level }) {
+// picture: false keeps the box small, so what was printed above it stays in sight.
+export async function menu({ title, status, items, level, picture = pictured() }) {
   const view = { level, title: tr(title), status: status.map((line) => line.map(([style, text]) => [style, tr(text)])), items: items.map((i) => ({ ...i, label: tr(i.label), hint: tr(i.hint) })) };
   // Without colors, or with fewer rows than the frame needs to be redrawn in place: a plain list and a number.
-  if (!fancy || stdout.rows <= menuFrame({ ...view, index: 0 }, 0, boxWidth()).length) {
+  if (!fancy || stdout.rows <= menuFrame({ ...view, index: 0 }, 0, boxWidth(), picture).length) {
     for (const line of view.status) out(line.map(([, text]) => text).join(""));
     view.items.forEach((item, i) => out(`  ${i + 1} ${item.label}`));
     return view.items[Number((await ask("Number: ")).trim()) - 1]?.value ?? null;
   }
   let index = 0;
   const at = Date.now();
-  const show = () => draw(menuFrame({ ...view, index }, calm ? 0 : Date.now() - at, boxWidth()));
+  const show = () => draw(menuFrame({ ...view, index }, calm ? 0 : Date.now() - at, boxWidth(), picture));
   emitKeypressEvents(stdin);
   stdin.setRawMode(true);
   stdin.resume();
   cursor(false);
   show();
-  const timer = calm || !pictured() ? null : setInterval(show, FRAME_MS * 1.5);
+  const timer = calm || !picture ? null : setInterval(show, FRAME_MS * 1.5);
   try {
     return await new Promise((resolve) => {
       const listen = (str, key) => {
