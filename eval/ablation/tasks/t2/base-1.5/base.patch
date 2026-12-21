@@ -1,0 +1,399 @@
+diff --git a/README.en.md b/README.en.md
+index 2649f71..5f9854d 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -56,7 +56,7 @@ npx github:enderdev01/skuizops
+ 
+ That is all. The command:
+ 
+-- installs or updates the marketplace and the plugin, for this project only (`--scope project`, never for your whole user);
++- installs or updates the marketplace and the plugin;
+ - turns on auto-update: new versions install on their own when Claude Code starts (an explicit `false` is kept);
+ - installs the git hooks (if you edited one, it keeps a `.local-<date>` copy before replacing it);
+ - marks the project as trusted and sets `lemon` as the default agent (without overwriting your settings);
+@@ -89,8 +89,7 @@ It leaves alone the third-party skills (ponytail, engram, unslop, stageshow), Pl
+ 
+ ```bash
+ claude plugin marketplace add enderdev01/skuizops
+-# from the root of each project: the plugin runs only in the projects that install it
+-claude plugin install skuizops@juicebar --scope project
++claude plugin install skuizops@juicebar
+ ```
+ 
+ Then, in each project under `~/DEV`:
+diff --git a/README.md b/README.md
+index b805398..830d060 100644
+--- a/README.md
++++ b/README.md
+@@ -56,7 +56,7 @@ npx github:enderdev01/skuizops
+ 
+ Eso es todo. El comando:
+ 
+-- instala o actualiza el marketplace y el plugin, solo para este proyecto (`--scope project`, nunca para todo tu usuario);
++- instala o actualiza el marketplace y el plugin;
+ - activa el auto-update: las versiones nuevas se instalan solas al abrir Claude Code (si lo tienes en `false`, lo respeta);
+ - instala los hooks de git (si editaste alguno, guarda una copia `.local-<fecha>` antes de reemplazarlo);
+ - marca el proyecto como confiable y deja a `lemon` como agente por defecto (sin pisar tu configuración);
+@@ -92,8 +92,7 @@ No toca las skills de terceros (ponytail, engram, unslop, stageshow), Playwright
+ 
+ ```bash
+ claude plugin marketplace add enderdev01/skuizops
+-# desde la raíz de cada proyecto: el plugin corre solo en los proyectos que lo instalan
+-claude plugin install skuizops@juicebar --scope project
++claude plugin install skuizops@juicebar
+ ```
+ 
+ Luego, en cada proyecto dentro de `~/DEV`:
+diff --git a/bin/setup.mjs b/bin/setup.mjs
+index 97c3845..ba485ac 100755
+--- a/bin/setup.mjs
++++ b/bin/setup.mjs
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env node
+ // One-command setup for a human: npx github:enderdev01/skuizops
+-// Installs or updates the marketplace and the plugin for this project (project scope), turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
++// Installs or updates the marketplace and plugin, turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
+ import { execFile, spawn } from "node:child_process";
+ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+ import { homedir, tmpdir } from "node:os";
+@@ -11,7 +11,7 @@ import { setupCodex } from "./codex.mjs";
+ import { check, format } from "../plugins/skuizops/scripts/check.mjs";
+ import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
+ import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
+-import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
++import { isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
+ import { trust } from "../plugins/skuizops/scripts/trust.mjs";
+ 
+ const run = promisify(execFile);
+@@ -23,12 +23,8 @@ const REPO = "enderdev01/skuizops";
+ 
+ export const encodeProjectDir = (dir) => dir.replace(/[^A-Za-z0-9]/g, "-");
+ export const pickMarketplaceAction = (list) => (list.some((m) => m.name === MARKETPLACE) ? "update" : "add");
+-// The plugin is installed per project: its hooks and guards must not run in every session of the user.
+-// `claude plugin list --json` lists the project-scope installs of every project, so match the one of dir.
+-export const pluginHere = (list, dir) => list.find((p) => p.id === PLUGIN && p.scope === "project" && typeof p.projectPath === "string" && fold(p.projectPath) === fold(dir)) ?? null;
+-export const pickPluginAction = (list, dir) => (pluginHere(list, dir) ? "update" : "install");
+-export const pluginVersion = (list, dir) => pluginHere(list, dir)?.version ?? null;
+-export const hasUserPlugin = (list) => list.some((p) => p.id === PLUGIN && p.scope === "user");
++export const pickPluginAction = (list) => (list.some((p) => p.id === PLUGIN) ? "update" : "install");
++export const pluginVersion = (list) => list.find((p) => p.id === PLUGIN)?.version ?? null;
+ 
+ const LEMON = "skuizops:lemon";
+ // The plugin's name before the rename: that agent no longer exists, so it is ours to replace, not the user's choice.
+@@ -297,7 +293,6 @@ const runShown = (cmd, args, cwd) =>
+       .on("error", reject)
+       .on("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(" ")} failed with ${signal ?? `exit code ${code}`}`)))));
+ const claude = (...args) => run("claude", args, { maxBuffer: 1 << 24 });
+-const claudeIn = (cwd, ...args) => run("claude", args, { cwd, maxBuffer: 1 << 24 });
+ const claudeJson = async (...args) => JSON.parse((await claude(...args)).stdout);
+ const gitRoot = async (cwd) => {
+   try {
+@@ -329,21 +324,15 @@ async function main() {
+     return { status: "ok", text: action === "add" ? "added" : "updated" };
+   }));
+ 
+-  const root = await gitRoot(cwd);
+-  const project = root ?? cwd;
+-  // Claude Code reads enabledPlugins from the folder the session starts in: a subfolder session needs its own install.
+-  const pluginDirs = root && real(cwd) !== real(root) ? [project, cwd] : [project];
+   track(await step("Plugin", async () => {
+     const before = await claudeJson("plugin", "list", "--json");
+-    env.oldVersion = pluginVersion(before, project);
+-    for (const dir of pluginDirs) await claudeIn(dir, "plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project");
+-    const after = await claudeJson("plugin", "list", "--json");
+-    env.newVersion = pluginVersion(after, project);
+-    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
+-    const details = hasUserPlugin(after) ? [`also installed for your user, so it runs in every folder. To keep it to its projects, re-run this setup in each of them, then: claude plugin uninstall ${PLUGIN} --scope user`] : [];
+-    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion} for this project`, details };
+-    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}`, details };
+-    return { status: "skip", text: `already up to date (v${env.newVersion})`, details };
++    env.oldVersion = pluginVersion(before);
++    await claude("plugin", pickPluginAction(before), PLUGIN);
++    env.newVersion = pluginVersion(await claudeJson("plugin", "list", "--json"));
++    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed after the install`);
++    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion}` };
++    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}` };
++    return { status: "skip", text: `already up to date (v${env.newVersion})` };
+   }));
+ 
+   track(await step("Auto-update", async () => {
+@@ -353,6 +342,7 @@ async function main() {
+     return { status: r.status, text: r.message };
+   }));
+ 
++  const root = await gitRoot(cwd);
+   track(await step("Git hooks", async () => {
+     if (!root) return { status: "skip", text: "not a git repository" };
+     const { actions, backups } = installHooks(cwd);
+@@ -362,6 +352,7 @@ async function main() {
+     return { status: changes.length ? "ok" : "skip", text: changes.length ? "" : "up to date", details: upToDate ? [...changes, `${upToDate} files up to date`] : changes };
+   }));
+ 
++  const project = root ?? cwd;
+   track(await step("Trust", async () => {
+     if (isTrusted(project)) return { status: "skip", text: "already trusted" };
+     trust(project);
+diff --git a/bin/setup.test.mjs b/bin/setup.test.mjs
+index 354acb5..576ddb1 100644
+--- a/bin/setup.test.mjs
++++ b/bin/setup.test.mjs
+@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
+ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, hasUserPlugin, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, pluginVersion, recommendedSkills, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
++import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, pluginVersion, recommendedSkills, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
+ import { addedTo, DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
+ 
+ describe("encodeProjectDir", () => {
+@@ -36,18 +36,10 @@ describe("add vs update", () => {
+     assert.equal(pickMarketplaceAction([{ name: "other" }]), "add");
+     assert.equal(pickMarketplaceAction([{ name: "other" }, { name: "juicebar" }]), "update");
+   });
+-  it("plugin: updates only this project's install, never counts a user or other project's one", () => {
+-    const here = "/work/a";
+-    const at = (scope, projectPath, version = "1") => ({ id: "skuizops@juicebar", scope, projectPath, version });
+-    assert.equal(pickPluginAction([], here), "install");
+-    assert.equal(pickPluginAction([{ id: "skuizops@other", scope: "project", projectPath: here }], here), "install");
+-    assert.equal(pickPluginAction([at("user")], here), "install");
+-    assert.equal(pickPluginAction([at("project", "/work/b")], here), "install");
+-    assert.equal(pickPluginAction([at("project", "/work/b"), at("project", here)], here), "update");
+-    assert.equal(pluginVersion([at("project", "/work/b", "1"), at("project", here, "2")], here), "2");
+-    assert.equal(pluginVersion([at("user")], here), null);
+-    assert.equal(hasUserPlugin([at("project", here)]), false);
+-    assert.equal(hasUserPlugin([at("project", here), at("user")]), true);
++  it("plugin", () => {
++    assert.equal(pickPluginAction([]), "install");
++    assert.equal(pickPluginAction([{ id: "skuizops@other" }]), "install");
++    assert.equal(pickPluginAction([{ id: "skuizops@juicebar", version: "1" }]), "update");
+   });
+ });
+ 
+diff --git a/bin/uninstall.mjs b/bin/uninstall.mjs
+index c4b88ff..0b52074 100644
+--- a/bin/uninstall.mjs
++++ b/bin/uninstall.mjs
+@@ -11,7 +11,7 @@ import { promisify } from "node:util";
+ import { uninstallCodex } from "./codex.mjs";
+ import { addedTo, forgetAdded, withoutDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
+ import { sources } from "../plugins/skuizops/scripts/install-hooks.mjs";
+-import { fold, real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
++import { real, trustFile } from "../plugins/skuizops/scripts/scope.mjs";
+ 
+ const run = promisify(execFile);
+ const MARKETPLACE = "juicebar";
+@@ -178,35 +178,17 @@ const noClaude = (e) => {
+   throw e;
+ };
+ 
+-const ours = (list) => list.filter((p) => p.id === PLUGIN);
+-const installedIn = (p, dir) => p.scope === "project" && typeof p.projectPath === "string" && fold(p.projectPath) === fold(dir);
+-
+-// exec(cmd, args, opts) -> Promise, throws on failure. Removes the project-scope install of each dir, and a user-scope
+-// one (older setups installed for the user, so it ran in every folder). Other projects keep theirs.
+-export async function uninstallPlugin(exec, dirs) {
++// exec(cmd, args) -> Promise, throws on failure.
++export async function uninstallPlugin(exec) {
+   try {
+-    const list = ours(await claudeJson(exec, "plugin", "list", "--json"));
+-    const here = dirs.filter((dir) => list.some((p) => installedIn(p, dir)));
+-    const user = list.some((p) => p.scope === "user");
+-    if (!here.length && !user) return { status: "skip", message: "not installed" };
+-    for (const dir of here) await exec("claude", ["plugin", "uninstall", PLUGIN, "--scope", "project"], { cwd: dir });
+-    if (user) await exec("claude", ["plugin", "uninstall", PLUGIN, "--scope", "user"]);
++    if (!(await claudeJson(exec, "plugin", "list", "--json")).some((p) => p.id === PLUGIN)) return { status: "skip", message: "not installed" };
++    await exec("claude", ["plugin", "uninstall", PLUGIN]);
+     return { status: "ok", message: "removed" };
+   } catch (e) {
+     return noClaude(e);
+   }
+ }
+ 
+-// True while another project still has the plugin: its marketplace must stay.
+-export async function pluginElsewhere(exec) {
+-  try {
+-    return ours(await claudeJson(exec, "plugin", "list", "--json")).length > 0;
+-  } catch (e) {
+-    if (e?.code === "ENOENT") return false;
+-    throw e;
+-  }
+-}
+-
+ export async function removeMarketplace(exec) {
+   try {
+     if (!(await claudeJson(exec, "plugin", "marketplace", "list", "--json")).some((m) => m.name === MARKETPLACE)) return { status: "skip", message: "not added" };
+@@ -223,8 +205,8 @@ export const planLines = (project) => [
+   `Git hooks: delete the unedited hook and guard files listed in ${project}/.githooks/.skuizops.json, then the manifest, empty folders and core.hooksPath`,
+   `Trust: remove ${project} from the trust list`,
+   `Project: remove "agent" (if skuizops:lemon) and "outputStyle" (if brief) from ${project}/.claude/settings.json, and the unedited .claude/output-styles/brief.md`,
+-  `User: remove extraKnownMarketplaces.${MARKETPLACE} from ~/.claude/settings.json, unless another project still uses skuizops`,
+-  `Claude: claude plugin uninstall ${PLUGIN} for this project (and for your user, if installed there), then claude plugin marketplace remove ${MARKETPLACE} unless another project still uses it`,
++  `User: remove extraKnownMarketplaces.${MARKETPLACE} from ~/.claude/settings.json`,
++  `Claude: claude plugin uninstall ${PLUGIN}, then claude plugin marketplace remove ${MARKETPLACE} (each only if present)`,
+   `Codex (only if codex is installed): delete ~/.codex/agents/skuizops-*.toml, the skuizops:lemon block in ${project}/.codex/config.toml, codex plugin remove ${PLUGIN}, codex plugin marketplace remove ${MARKETPLACE}`,
+   "Left alone: ponytail, engram, unslop, stageshow, Playwright, and your .claude/verification and scripts/control.mjs",
+ ];
+@@ -239,7 +221,7 @@ const defaultAsk = async (question) => {
+ };
+ 
+ // ui: { step, out, MARK, dim } from setup.mjs. Returns the exit code.
+-export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args, opts) => run(cmd, args, { maxBuffer: 1 << 24, ...opts }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
++export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(), home = homedir(), env = process.env, exec = (cmd, args) => run(cmd, args, { maxBuffer: 1 << 24 }), isTTY = process.stdin.isTTY, ask = defaultAsk } = {}) {
+   let root = null;
+   try {
+     root = (await exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"])).stdout.trim();
+@@ -278,15 +260,9 @@ export async function uninstall({ step, out, MARK, dim }, { cwd = process.cwd(),
+     track(await step(`Output style (${basename(sub)})`, async () => asStep(removeOutputStyle(sub))));
+     track(await step(`Deny rules (${basename(sub)})`, async () => asStep(removeDenyRules(sub, env))));
+   }
+-  let elsewhere = false;
+-  track(await step("Plugin", async () => {
+-    const r = asStep(await uninstallPlugin(exec, sub ? [project, sub] : [project]));
+-    elsewhere = await pluginElsewhere(exec);
+-    return r;
+-  }));
+-  const kept = { status: "skip", text: "kept: another project still uses skuizops" };
+-  track(await step("Marketplace setting", async () => (elsewhere ? kept : asStep(removeMarketplaceEntry(home)))));
+-  track(await step("Marketplace", async () => (elsewhere ? kept : asStep(await removeMarketplace(exec)))));
++  track(await step("Marketplace setting", async () => asStep(removeMarketplaceEntry(home))));
++  track(await step("Plugin", async () => asStep(await uninstallPlugin(exec))));
++  track(await step("Marketplace", async () => asStep(await removeMarketplace(exec))));
+   track({ status: (await uninstallCodex({ step, out, MARK, dim }, { home, root: project, exec })) ? "fail" : "ok" });
+   out("");
+   if (others.length) {
+diff --git a/bin/uninstall.test.mjs b/bin/uninstall.test.mjs
+index c348660..9e01d30 100644
+--- a/bin/uninstall.test.mjs
++++ b/bin/uninstall.test.mjs
+@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
+ import { installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
+ import { trustFile } from "../plugins/skuizops/scripts/scope.mjs";
+ import { DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
+-import { pluginElsewhere, removeDenyRules, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
++import { removeDenyRules, removeLemonAgent, removeMarketplace, removeMarketplaceEntry, removeOutputStyle, uninstall, uninstallHooks, uninstallPlugin, untrust } from "./uninstall.mjs";
+ import { setDenyRules, setOutputStyle } from "./setup.mjs";
+ 
+ const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "skuizops-un-")));
+@@ -202,34 +202,25 @@ describe("removeMarketplaceEntry", () => {
+ describe("claude commands", () => {
+   const fake = (plugins, marketplaces) => {
+     const calls = [];
+-    const exec = async (cmd, args, opts) => {
+-      calls.push(`${args.join(" ")}${opts?.cwd ? ` @${opts.cwd}` : ""}`);
++    const exec = async (cmd, args) => {
++      calls.push(args.join(" "));
+       if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify(plugins) };
+       if (args.join(" ") === "plugin marketplace list --json") return { stdout: JSON.stringify(marketplaces) };
+       return { stdout: "" };
+     };
+     return { exec, calls };
+   };
+-  const at = (scope, projectPath) => ({ id: "skuizops@juicebar", scope, projectPath });
+   it("skips both when not installed", async () => {
+     const { exec, calls } = fake([], []);
+-    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "skip");
++    assert.equal((await uninstallPlugin(exec)).status, "skip");
+     assert.equal((await removeMarketplace(exec)).status, "skip");
+     assert.ok(!calls.some((c) => /uninstall|remove/.test(c)));
+   });
+-  it("skips when only another project has it", async () => {
+-    const { exec, calls } = fake([at("project", "/work/b")], []);
+-    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "skip");
+-    assert.equal(await pluginElsewhere(exec), true);
+-    assert.ok(!calls.some((c) => /uninstall/.test(c)));
+-  });
+-  it("removes this project's install in its folder, and a user-scope one", async () => {
+-    const { exec, calls } = fake([at("project", "/work/a"), at("project", "/work/b"), at("user")], [{ name: "juicebar" }]);
+-    assert.equal((await uninstallPlugin(exec, ["/work/a"])).status, "ok");
++  it("runs both when installed", async () => {
++    const { exec, calls } = fake([{ id: "skuizops@juicebar" }], [{ name: "juicebar" }]);
++    assert.equal((await uninstallPlugin(exec)).status, "ok");
+     assert.equal((await removeMarketplace(exec)).status, "ok");
+-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project @/work/a"));
+-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope user"));
+-    assert.ok(!calls.some((c) => c.includes("@/work/b")));
++    assert.ok(calls.includes("plugin uninstall skuizops@juicebar"));
+     assert.ok(calls.includes("plugin marketplace remove juicebar"));
+   });
+ });
+@@ -254,10 +245,8 @@ describe("claude not installed", () => {
+     const exec = async () => {
+       throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
+     };
+-    for (const r of [await uninstallPlugin(exec, ["/work/a"]), await removeMarketplace(exec)]) assert.deepEqual(r, { status: "skip", message: "Claude Code not found" });
+-    assert.equal(await pluginElsewhere(exec), false);
+-    await assert.rejects(uninstallPlugin(async () => { throw new Error("boom"); }, ["/work/a"]), /boom/);
+-    await assert.rejects(pluginElsewhere(async () => { throw new Error("boom"); }), /boom/);
++    for (const r of [await uninstallPlugin(exec), await removeMarketplace(exec)]) assert.deepEqual(r, { status: "skip", message: "Claude Code not found" });
++    await assert.rejects(uninstallPlugin(async () => { throw new Error("boom"); }), /boom/);
+   });
+ });
+ 
+@@ -289,14 +278,11 @@ describe("uninstall end to end", () => {
+     mkdirSync(dirname(trust), { recursive: true });
+     writeFileSync(trust, `/other/a\n${root}\n# mine\n/other/b\n`);
+     const calls = [];
+-    // Stateful: an uninstall in a folder drops that folder's project-scope entry.
+-    const plugins = [{ id: "skuizops@juicebar", scope: "project", projectPath: root }];
+-    const exec = async (cmd, args, opts) => {
++    const exec = async (cmd, args) => {
+       if (cmd === "git") return { stdout: execFileSync("git", args, { encoding: "utf8" }) };
+       calls.push(args.join(" "));
+-      if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify(plugins) };
++      if (args.join(" ") === "plugin list --json") return { stdout: JSON.stringify([{ id: "skuizops@juicebar" }]) };
+       if (args.join(" ") === "plugin marketplace list --json") return { stdout: JSON.stringify([{ name: "juicebar" }]) };
+-      if (args.join(" ") === "plugin uninstall skuizops@juicebar --scope project") plugins.splice(plugins.findIndex((p) => p.projectPath === opts?.cwd), 1);
+       return { stdout: "" };
+     };
+     const lines = [];
+@@ -309,7 +295,7 @@ describe("uninstall end to end", () => {
+     };
+     const ui = { step, out: (s) => lines.push(s), MARK: { ok: "ok", fail: "fail" }, dim: (s) => s };
+     const go = (opts) => uninstall(ui, { cwd: root, home, env: { HOME: home }, exec, ...opts });
+-    return { root, home, trust, calls, lines, go, plugins };
++    return { root, home, trust, calls, lines, go };
+   };
+   const mutating = (calls) => calls.filter((c) => /uninstall|remove/.test(c));
+ 
+@@ -338,18 +324,9 @@ describe("uninstall end to end", () => {
+     assert.deepEqual(read(root), { model: "x" });
+     assert.deepEqual(read(home), { theme: "dark", extraKnownMarketplaces: { other: { x: 1 } } });
+     assert.equal(readFileSync(trust, "utf8"), "/other/a\n# mine\n/other/b\n");
+-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project"));
++    assert.ok(calls.includes("plugin uninstall skuizops@juicebar"));
+     assert.ok(calls.includes("plugin marketplace remove juicebar"));
+   });
+-  it("answer y while another project has the plugin: keeps the marketplace and its setting", async () => {
+-    const { home, calls, lines, go, plugins } = setup();
+-    plugins.push({ id: "skuizops@juicebar", scope: "project", projectPath: "/other/a" });
+-    assert.equal(await go({ isTTY: true, ask: async () => "y" }), 0);
+-    assert.ok(calls.includes("plugin uninstall skuizops@juicebar --scope project"));
+-    assert.ok(!calls.includes("plugin marketplace remove juicebar"));
+-    assert.deepEqual(read(home).extraKnownMarketplaces, { juicebar: { a: 1 }, other: { x: 1 } });
+-    assert.ok(!lines.some((l) => /fail/.test(l)));
+-  });
+   it("run from a subfolder: also removes lemon and the output style there, and lists them in the plan", async () => {
+     const { root, lines, go } = setup();
+     const sub = join(root, "Game");
+diff --git a/plugins/skuizops/README.md b/plugins/skuizops/README.md
+index c910bf0..601806e 100644
+--- a/plugins/skuizops/README.md
++++ b/plugins/skuizops/README.md
+@@ -43,7 +43,7 @@ A PreToolUse hook (`scripts/agent-emoji.mjs`) prefixes the fruit emoji to the Ag
+ 
+ ## Scope
+ 
+-The setup installs the plugin per project (`--scope project`, recorded as `enabledPlugins` in the project's `.claude/settings.json`), so its hooks never load in a folder that did not install it. Within a session that has it, its Claude Code hooks (background guard, lint on edit, verify on stop) only act on projects under `~/DEV`. `SKUIZOPS_ROOTS`, a `:`-separated list of absolute paths, adds roots and never replaces `~/DEV`. Case variants of a root and symlinks into a root are in scope. Git hooks installed in a project by `create-verification-skill` apply wherever that project lives. They run the guard of the installed plugin, as recorded in `~/.claude/plugins/installed_plugins.json`: a newer, uninstalled or orphaned copy in the cache is never used. Contributors without the plugin fall back to the project's `scripts/guard/` copy. `node scripts/control.mjs doctor` fails when a hook file is missing, not executable or no longer runs its guard. The hooks resolve the session folder to its git repo root (a symlink resolves to its target's own repo), so a session opened in a subfolder of a repo uses the repo's verify gate, trust and guards. Trust stays an exact match on that root.
++The plugin installs for your whole user, but its Claude Code hooks (background guard, lint on edit, verify on stop) only act on projects under `~/DEV`. `SKUIZOPS_ROOTS`, a `:`-separated list of absolute paths, adds roots and never replaces `~/DEV`. Case variants of a root and symlinks into a root are in scope. Git hooks installed in a project by `create-verification-skill` apply wherever that project lives. They run the guard of the installed plugin, as recorded in `~/.claude/plugins/installed_plugins.json`: a newer, uninstalled or orphaned copy in the cache is never used. Contributors without the plugin fall back to the project's `scripts/guard/` copy. `node scripts/control.mjs doctor` fails when a hook file is missing, not executable or no longer runs its guard. The hooks resolve the session folder to its git repo root (a symlink resolves to its target's own repo), so a session opened in a subfolder of a repo uses the repo's verify gate, trust and guards. Trust stays an exact match on that root.
+ 
+ ### Trust and protected files
+ 
+@@ -127,7 +127,7 @@ Inside your project, run one command:
+ npx github:enderdev01/skuizops
+ ```
+ 
+-It installs or updates the marketplace and the plugin for this project only (from a subfolder, for that subfolder too; it warns when a user-scope install still makes the plugin run in every folder), installs the git hooks (an edited hook is saved as `<file>.local-<date>` before it is replaced), trusts the project, sets lemon as the project's agent in `.claude/settings.json` (never overwriting an agent you chose or invalid JSON), adds the deny rules there after yours, installs Playwright and Chromium when it detects a web UI (using the package manager of your lockfile), and turns on the `brief` output style, optionally installs recommended skills (below), warns that the Claude session it opens uses your plan usage, and relaunches Claude Code with a welcome that says what it configured. `create-verification-skill` asks you to run it when any of that is missing. Only the human runs it.
++It installs or updates the marketplace and the plugin, installs the git hooks (an edited hook is saved as `<file>.local-<date>` before it is replaced), trusts the project, sets lemon as the project's agent in `.claude/settings.json` (never overwriting an agent you chose or invalid JSON), adds the deny rules there after yours, installs Playwright and Chromium when it detects a web UI (using the package manager of your lockfile), and turns on the `brief` output style, optionally installs recommended skills (below), warns that the Claude session it opens uses your plan usage, and relaunches Claude Code with a welcome that says what it configured. `create-verification-skill` asks you to run it when any of that is missing. Only the human runs it.
+ 
+ Run from a subfolder of a repo, it still sets hooks and trust at the repo root, and also sets lemon and the output style in the subfolder's `.claude/settings.json`, because Claude Code reads settings only from the folder it starts in. `uninstall` removes both.
+ 

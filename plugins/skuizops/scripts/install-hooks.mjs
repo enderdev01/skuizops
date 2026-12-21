@@ -1,5 +1,5 @@
 // Install the git hooks and the guard scripts in a project. Run by the human only, through the
-// /skuizops:install-hooks command (which the model cannot invoke); the Bash guard blocks agents from running this script.
+// /skuizops:install-hooks command (which the model cannot invoke); human-only-guard.mjs blocks agents from running this script.
 //   node install-hooks.mjs [dir]   install in the git root of `dir`, or of the current directory when omitted
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -97,7 +97,7 @@ export function commitHint(root, paths) {
     const shown = git(root, "status", "--porcelain", "--", ...paths)
       .split("\n")
       .filter(Boolean)
-      .map((l) => l.slice(3).replace(/^"|"$/g, ""));
+      .map((l) => l.trimStart().replace(/^\S+\s+/, "")); // git() trims the output, so the first line may have lost its leading space
     if (!shown.length) return "";
     const branch = git(root, "branch", "--show-current");
     const start = /^(feat|fix|hotfix)\//.test(branch) ? "" : "git switch -c feat/skuizops-setup && ";

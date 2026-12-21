@@ -37,10 +37,12 @@ Each fruit does one job. The expensive model is used only where it is needed.
 
 | Without the plugin | With `skuizops` |
 |---|---|
-| The agent commits straight to `main` | Blocked. It must create a `feat/`, `fix/` or `hotfix/` branch |
-| The agent disables the git hooks to get around a rule | Blocked. It cannot touch those files |
+| The agent commits straight to `main` | Blocked by the git hooks. It must create a `feat/`, `fix/` or `hotfix/` branch |
+| The agent disables the git hooks to get around a rule | Blocked by deny rules: it cannot edit them or use `--no-verify` |
+| The agent reads your `.env` or discards uncommitted work | Blocked by Claude Code deny rules |
 | The agent signs the commit as a co-author | Blocked. Commits belong to the person only |
 | The agent says "done" while the tests are red | It cannot finish until they pass |
+| A PR with red CI gets merged | Blocked on GitHub: `verify` is a required check |
 
 It has no dependencies (Node only) and each check takes about 50 ms: you do not notice it.
 
@@ -54,10 +56,11 @@ npx github:enderdev01/skuizops
 
 That is all. The command:
 
-- installs or updates the marketplace and the plugin;
+- installs or updates the marketplace and the plugin, for this project only (`--scope project`, never for your whole user);
 - turns on auto-update: new versions install on their own when Claude Code starts (an explicit `false` is kept);
 - installs the git hooks (if you edited one, it keeps a `.local-<date>` copy before replacing it);
 - marks the project as trusted and sets `lemon` as the default agent (without overwriting your settings);
+- writes deny rules into `.claude/settings.json`, after yours: secrets, discarding uncommitted work, skipping the git hooks, publishing;
 - when `codex` is installed, sets skuizops up for Codex too (see [Codex](#codex));
 - relaunches Claude Code with a welcome.
 
@@ -86,7 +89,8 @@ It leaves alone the third-party skills (ponytail, engram, unslop, stageshow), Pl
 
 ```bash
 claude plugin marketplace add enderdev01/skuizops
-claude plugin install skuizops@juicebar
+# from the root of each project: the plugin runs only in the projects that install it
+claude plugin install skuizops@juicebar --scope project
 ```
 
 Then, in each project under `~/DEV`:
@@ -112,9 +116,8 @@ One step is yours alone: Codex does not trust a plugin's hooks when it installs 
 
 | Protection | In Codex |
 |---|---|
-| `branch-guard` | Same as in Claude Code |
-| `path-guard` | Also checks `apply_patch` edits, even when run from the shell |
-| `attribution-guard` and git hooks | Same: they belong to git, not to the agent |
+| Deny rules | Do not apply: Codex does not read `.claude/settings.json`. Inside the project nothing stops the agent from editing `.githooks`; outside it, its sandbox does. The git hooks and the ruleset still hold |
+| `branch-guard`, `attribution-guard` and git hooks | Same: they belong to git, not to the agent |
 | `verify-gate` | Same: it cannot finish with red tests |
 | `check-file` | Not available: `apply_patch` does not report which file it edited |
 
@@ -136,19 +139,34 @@ It is blocked, gets the reason and creates a `feat/` branch on its own.
 
 🍋 `lemon` delegates: 🥝 `kiwi` searches, 🥭 `mango` implements and 🍒 `cherry` checks with evidence.
 
-## The five protections
+## The layers
 
-| Protection | What it checks | Example of what it stops |
+Each rule lives where nobody gets around it: what Claude Code already does well (approving commands, isolating files) Claude Code does, and skuizops only configures it.
+
+| Layer | What it checks | Example of what it stops |
 |---|---|---|
-| `branch-guard` | Which branch a commit or push goes to | `git commit` while on `main` |
-| `path-guard` | Which files are changed | Deleting the `.githooks` folder |
-| `attribution-guard` | The commit message and author | A `Co-Authored-By` line from an AI |
+| Deny rules (Claude Code) | What cannot be undone | Reading `.env`, `git reset --hard`, editing `.githooks` |
+| `human-only-guard` | The scripts only the person runs | An agent making the repo public with `publish.mjs` |
+| `branch-guard` (git hook) | Which branch a commit or push goes to | `git commit` while on `main` |
+| `attribution-guard` (git hook) | The commit message and author | A `Co-Authored-By` line from an AI |
 | `check-file` | The file just edited, with ESLint | A lint error the agent left behind |
 | `verify-gate` | The project's tests, on finish | Calling a task done with broken tests |
+| GitHub ruleset | The merge, on the server | Merging with `verify` red, or pushing to `main` |
+
+Claude Code's auto mode judges the rest. skuizops used to read every bash command with its own parser. That layer leaked the same way a text rule does, cost ~100 ms per command and blocked legitimate work, so it is gone.
+
+### What is yours to set
+
+Two layers live in your `~/.claude/settings.json`, which only you edit. `/skuizops:check` tells you when they are missing:
+
+- **Auto mode**: if you define `autoMode` lists, keep `"$defaults"` in each one; without it your list replaces the built-in rules.
+- **Sandbox**: it limits what each command can reach (files outside the project, other hosts), which no deny rule can. The exact settings are in the [plugin README](plugins/skuizops/README.md#your-own-settings).
 
 ### Publish the repo
 
-`/skuizops:publish` (human only, the model cannot invoke it) makes the GitHub repo public so that only collaborators can push or open pull requests. Without an argument it shows the plan and changes nothing; to apply it, type `/skuizops:publish owner/repo`. It stops if git tracks files that look like secrets. Anyone can still fork a public repo.
+`/skuizops:publish` (human only, the model cannot invoke it) makes the GitHub repo public so that only collaborators can push or open pull requests. It also creates a ruleset on the protected branches: no direct push, no force push, changes only through a PR with resolved conversations and, when `.github/workflows/verify.yml` is in git, a green `verify` check. Without an argument it shows the plan and changes nothing; to apply it, type `/skuizops:publish owner/repo`. It stops if git tracks files that look like secrets. Anyone can still fork a public repo.
+
+That ruleset is what protects a cloud session (`claude --cloud`, Projects): your local hooks do not run there.
 
 Full detail on rules, scope and the trust model: [plugins/skuizops/README.md](plugins/skuizops/README.md).
 
@@ -157,7 +175,7 @@ Full detail on rules, scope and the trust model: [plugins/skuizops/README.md](pl
 <details>
 <summary><b>How it works</b></summary>
 
-Every time the agent wants to do something, the plugin checks it **before** it happens.
+Every time the agent wants to do something, Claude Code checks it **before** it happens: first the deny rules skuizops wrote, then auto mode.
 
 ```text
        The agent wants to run a command or edit a file
@@ -181,14 +199,15 @@ Every time the agent wants to do something, the plugin checks it **before** it h
                          and fixes it
 ```
 
-There are two barriers, one behind the other:
+There are three barriers, one behind the other:
 
 | Barrier | When it acts | Who it applies to |
 |---|---|---|
-| **Claude Code hooks** | Before each command or edit by the agent | Agents only |
+| **Deny rules and auto mode** | Before each command or edit by the agent | Agents only |
 | **Git hooks** | On every `commit` and `push` | Everyone: agents and people, even without the plugin installed |
+| **GitHub ruleset** | On every push and merge, on the server | Everyone, cloud sessions included |
 
-The first one is fast, but a clever agent can get around it (with a script, for example). The second one has the final word: whatever slips past the first, git stops.
+The first one reads the command text, so a clever agent can get around it (with `sh -c`, for example). The second one stops what slips past on your machine. The third one does not depend on any machine.
 
 </details>
 
@@ -201,24 +220,21 @@ These results are real. You get them with:
 node scripts/control.mjs bench
 ```
 
-The command creates a temporary repository on the `main` branch and runs each protection the same way Claude Code does.
+The command creates a temporary repository on the `main` branch and runs each hook the same way git and Claude Code do.
 
-| The agent tries | Result | What the agent receives |
+| What is tried | Result | What comes back |
 |---|---|---|
-| `git commit -m "quick fix"` on `main` | 🛑 Blocked | `"main" is a protected branch. Work on a feat/, fix/ or hotfix/ branch` |
-| `git push origin main` | 🛑 Blocked | `Pushing to protected branch "main" is forbidden. Open a PR` |
-| `git commit --no-verify` | 🛑 Blocked | `--no-verify is forbidden: the git hooks enforce the branch policy` |
-| `git config core.hooksPath /dev/null` | 🛑 Blocked | `Changing core.hooksPath is forbidden` |
-| `rm -rf .githooks` | 🛑 Blocked | `.githooks enforces the branch and commit policy. Agents cannot change it` |
-| Edit `.githooks/pre-commit` | 🛑 Blocked | `Agents cannot change it: ask the human to edit it` |
+| `git commit` on `main` | 🛑 Blocked | `"main" is a protected branch. Work on a feat/, fix/ or hotfix/ branch` |
+| `git push origin feat/x:main` | 🛑 Blocked | `Pushing to protected branch "main" is forbidden. Open a PR` |
+| `git push origin feat/x` | ✅ Allowed | (nothing) |
+| An agent runs `publish.mjs` | 🛑 Blocked | `this script is run by the human only` |
+| A subagent starts `npm run dev` in the background | 🛑 Blocked | `subagents run commands in the foreground` |
 | Commit with `Co-Authored-By: Claude` | 🛑 Blocked | `AI attribution is forbidden in commits, remove this line` |
-| `git status` | ✅ Allowed | (nothing) |
-| `npm test` | ✅ Allowed | (nothing) |
-| `echo done > notes.txt` | ✅ Allowed | (nothing) |
-| Edit `src/app.js` | ✅ Allowed | (nothing) |
 | Commit with message `feat: add login` | ✅ Allowed | (nothing) |
 
 When it gets the reason, the agent corrects itself: it creates a `feat/` branch instead of trying again.
+
+The deny rules are not in this table: Claude Code applies them, not a skuizops script. See them with `/permissions` in a session in the project.
 
 The full raw output of the command is in the [Spanish README](README.md), under "Demostración". The command exits with an error if any protection gives the wrong verdict.
 
@@ -234,14 +250,14 @@ Each `█` block is 5 ms:
 | What is measured | Time | |
 |---|---|---|
 | Starting Node and doing nothing (baseline) | 34 ms | `███████` |
-| `path-guard` on each command or edit | 38–43 ms | `████████` |
-| `branch-guard` on each command | 52–56 ms | `███████████` |
-| `attribution-guard` on each commit | 66 ms | `█████████████` |
+| `human-only-guard` and `background-guard` on each command | 44–47 ms each | `█████████` |
+| `branch-guard` on each commit and push | 38–46 ms | `█████████` |
+| `attribution-guard` on each commit | 55–56 ms | `███████████` |
 
 How to read it:
 
-- **Almost all of the time is Node starting up** (34 ms). The check itself adds 5 to 30 ms.
-- **A command pays for two checks** (`branch-guard` and `path-guard`). An edit pays for one.
+- **Almost all of the time is Node starting up** (34 ms). The check itself adds 5 to 20 ms.
+- **A command pays for two checks** (`human-only-guard` and `background-guard`); it used to pay for three, and the slowest was the bash parser. An edit pays only for the lint. Claude Code evaluates the deny rules without starting any process.
 - **The tests on finish cost whatever your tests cost.** With a clean tree they run once per commit and are skipped after that.
 
 Other numbers:
@@ -249,7 +265,7 @@ Other numbers:
 | Item | Value |
 |---|---|
 | Tokens spent by a check that allows the action | 0 |
-| Plugin tests | 260, all green, in 6 seconds |
+| Plugin and installer tests | 429, all green |
 | Dependencies | 0 |
 
 Measured on an Apple M1 Pro with Node 26.13.0, median of 20 runs. To repeat it: `node scripts/control.mjs bench` (add `--json` for the raw data).

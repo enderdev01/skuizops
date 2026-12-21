@@ -57,17 +57,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/branch-guard.mjs\" claude || exit 2",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/human-only-guard.mjs\" || exit 2",
             "timeout": 10,
             "onFailure": "block",
-            "statusMessage": "Checking branch policy"
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/path-guard.mjs\" bash || exit 2",
-            "timeout": 10,
-            "onFailure": "block",
-            "statusMessage": "Checking protected files"
+            "statusMessage": "Checking human-only scripts"
           },
           {
             "type": "command",
@@ -86,18 +79,6 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/agent-emoji.mjs\"",
             "timeout": 10,
             "statusMessage": "Tagging agent"
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/path-guard.mjs\" || exit 2",
-            "timeout": 10,
-            "onFailure": "block",
-            "statusMessage": "Checking protected files"
           }
         ]
       }

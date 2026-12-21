@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isTrusted, trustFile } from "./scope.mjs";
-import { commandViolation } from "./path-guard.mjs";
 import { trust } from "./trust.mjs";
 
 const script = fileURLToPath(new URL("./trust.mjs", import.meta.url));
@@ -102,18 +101,4 @@ describe("trust.mjs entry point", () => {
     assert.match(r.stderr, /not a directory/);
     assert.throws(() => s.lines());
   });
-});
-
-describe("agents cannot run trust.mjs", () => {
-  const check = (command) => commandViolation(command, { project: "/tmp", cwd: "/tmp", env: { HOME: "/Users/ada" } });
-  it("blocks running it from a shell command", () => {
-    assert.ok(check("node /plugins/skuizops/scripts/trust.mjs"));
-    assert.ok(check('node "$CLAUDE_PLUGIN_ROOT/scripts/trust.mjs" /work/app'));
-  });
-  it("blocks a name spliced with quotes or backslashes, which the shell reads as the same name", () => {
-    assert.ok(check("node /plugins/skuizops/scripts/tru\\st.mjs"));
-    assert.ok(check('node /plugins/skuizops/scripts/tru"st".mjs'));
-    assert.ok(check("node /plugins/skuizops/scripts/tru''st.m\\js"));
-  });
-  it("allows reading it", () => assert.equal(check("cat /plugins/skuizops/scripts/trust.mjs"), null));
 });

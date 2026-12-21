@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, format, notice } from "./check.mjs";
+import { DENY } from "./deny-rules.mjs";
 import { installHooks } from "./install-hooks.mjs";
 import { trust } from "./trust.mjs";
 
@@ -24,13 +25,14 @@ function sandbox() {
   spawnSync("git", ["init", "-q", project]);
   installHooks(project, env);
   trust(project, env);
-  writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ agent: "skuizops:lemon" }));
+  writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ agent: "skuizops:lemon", permissions: { deny: DENY } }));
   writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "skuizops@juicebar": [{ scope: "user", version }] } }));
-  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "skuizops@juicebar": true } }));
+  const userSettings = (extra = {}) => writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "skuizops@juicebar": true }, ...extra }));
+  userSettings();
   const rows = () => check({ project, home, env });
   const row = (name) => rows().find((r) => r.name === name);
-  const setAgent = (agent) => writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ agent }));
-  return { home, project, env, rows, row, setAgent };
+  const setAgent = (agent) => writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ agent, permissions: { deny: DENY } }));
+  return { home, project, env, rows, row, setAgent, userSettings };
 }
 
 // Every file under dir with its content, to prove nothing changed.
@@ -42,6 +44,39 @@ function snapshot(dir) {
   }
   return out;
 }
+
+describe("check: the layers Claude Code enforces", () => {
+  it("fails when skuizops deny rules are missing, and names how many", () => {
+    const s = sandbox();
+    writeFileSync(join(s.project, ".claude", "settings.json"), JSON.stringify({ agent: "skuizops:lemon", permissions: { deny: DENY.slice(2) } }));
+    assert.equal(s.row("deny rules").status, "fail");
+    assert.match(s.row("deny rules").text, new RegExp(`^2 of ${DENY.length} missing`));
+  });
+  it("fails an autoMode list without $defaults and passes one with it", () => {
+    const s = sandbox();
+    assert.equal(s.row("auto mode defaults").status, "ok");
+    s.userSettings({ autoMode: { environment: ["Trusted: acme/web"], soft_deny: ["$defaults"] } });
+    assert.equal(s.row("auto mode defaults").status, "fail");
+    assert.match(s.row("auto mode defaults").text, /autoMode\.environment/);
+    s.userSettings({ autoMode: { environment: ["$defaults", "Trusted: acme/web"] } });
+    assert.equal(s.row("auto mode defaults").status, "ok");
+  });
+  it("reports the sandbox and the CI workflow as information", () => {
+    const s = sandbox();
+    assert.deepEqual([s.row("sandbox").status, s.row("sandbox").text.startsWith("off")], ["info", true]);
+    s.userSettings({ sandbox: { enabled: true } });
+    assert.equal(s.row("sandbox").text, "on");
+    assert.equal(s.row("CI verify").status, "info");
+    mkdirSync(join(s.project, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(s.project, ".github", "workflows", "verify.yml"), "jobs:\n  verify:\n    steps:\n      - run: node scripts/control.mjs verify\n");
+    assert.deepEqual(s.row("CI verify"), { status: "ok", name: "CI verify", text: ".github/workflows/verify.yml" });
+  });
+  it("leaves the Claude-only rows out for Codex", () => {
+    const s = sandbox();
+    const names = check({ project: s.project, home: s.home, env: s.env, host: "codex" }).map((r) => r.name);
+    for (const name of ["deny rules", "auto mode defaults", "sandbox"]) assert.ok(!names.includes(name), name);
+  });
+});
 
 describe("check", () => {
   it("passes a well-configured project", () => {
@@ -95,6 +130,16 @@ describe("check", () => {
     assert.equal(s.row("default agent").status, "fail");
     writeFileSync(join(s.project, ".claude", "settings.json"), "{ nope");
     assert.equal(s.row("default agent").status, "fail");
+  });
+
+  it("informs instead of failing when the project opts out of a default agent", () => {
+    const s = sandbox();
+    const settings = (env) => writeFileSync(join(s.project, ".claude", "settings.json"), JSON.stringify({ env, permissions: { deny: DENY } }));
+    settings({ SKUIZOPS_DEFAULT_AGENT: "none" });
+    assert.equal(format(s.row("default agent")), "info default agent: none, by choice (env.SKUIZOPS_DEFAULT_AGENT)");
+    assert.equal(notice(s.rows()), "");
+    settings({ SKUIZOPS_DEFAULT_AGENT: "off" });
+    assert.match(format(s.row("default agent")), /^FAIL default agent .*SKUIZOPS_DEFAULT_AGENT to "none"/);
   });
 
   it("only informs about the user's own agent", () => {

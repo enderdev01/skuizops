@@ -1,0 +1,22 @@
+# High-risk paths: a change here changes what checks or protects every other change. lemon treats a change to any
+# of them as high risk (cherry verifies it) and the PR body says it changes its own checks.
+# The ruleset does not require code-owner review: a solo maintainer cannot approve their own PR. Add a second owner
+# before turning it on.
+/.github/                                    @enderdev01
+/.claude/                                    @enderdev01
+/.githooks/                                  @enderdev01
+/scripts/                                    @enderdev01
+/REVIEW.md                                   @enderdev01
+/package.json                                @enderdev01
+/plugins/skuizops/hooks/                     @enderdev01
+/plugins/skuizops/templates/                 @enderdev01
+/plugins/skuizops/scripts/*-guard.mjs        @enderdev01
+/plugins/skuizops/scripts/verify-gate.mjs    @enderdev01
+/plugins/skuizops/scripts/check-file.mjs     @enderdev01
+/plugins/skuizops/scripts/deny-rules.mjs     @enderdev01
+/plugins/skuizops/scripts/scope.mjs          @enderdev01
+/plugins/skuizops/scripts/trust.mjs          @enderdev01
+/plugins/skuizops/scripts/install-hooks.mjs  @enderdev01
+/plugins/skuizops/scripts/publish.mjs        @enderdev01
+# bin/setup.mjs and bin/uninstall.mjs are left out on purpose: eval 2 (RESULTS-2, Addenda 3-5) found no bug in 8
+# cherry rounds on them, and 3 of 35 fix commits touched them. The deny rules they write stay covered by deny-rules.mjs.

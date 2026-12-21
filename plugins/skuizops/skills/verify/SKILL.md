@@ -60,4 +60,4 @@ For visual requirements the evidence is the screenshot path or what you observed
 
 - When you add or change a user-facing feature, add or update its file under `.claude/verification/features/` and its row in the README, including the row's `Triggers` globs.
 - When a feature needs a way to be exercised, add a subcommand to `scripts/control.mjs` instead of writing a throwaway script.
-- Run the `maintain-verification-skill` skill at least once a day: it removes features that no longer exist and fixes commands that no longer run.
+- Run the `maintain-verification-skill` skill when a command in the feature map fails to start or a listed feature is gone: it removes features that no longer exist and fixes commands that no longer run.

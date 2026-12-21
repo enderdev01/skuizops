@@ -13,7 +13,7 @@ const commands = all.filter((command) => command.includes("|| exit 2"));
 function run(command, source) {
   const root = mkdtempSync(join(tmpdir(), "hooks-json-"));
   mkdirSync(join(root, "scripts"));
-  for (const name of ["branch-guard.mjs", "path-guard.mjs", "background-guard.mjs"]) writeFileSync(join(root, "scripts", name), source);
+  for (const name of ["human-only-guard.mjs", "background-guard.mjs"]) writeFileSync(join(root, "scripts", name), source);
   return spawnSync("sh", ["-c", command], { input: "{}", env: { ...process.env, CLAUDE_PLUGIN_ROOT: root } }).status;
 }
 
@@ -30,10 +30,16 @@ describe("codex-hooks.json", () => {
   it("references only scripts that exist", () => {
     for (const name of [...codex, ...scriptsIn("../hooks/hooks.json")]) assert.ok(existsSync(new URL(`./${name}`, import.meta.url)), `${name} missing`);
   });
-  it("guards apply_patch with the path guard", () => {
-    const entry = readJson("../hooks/codex-hooks.json").hooks.PreToolUse.find((e) => e.matcher === "apply_patch");
-    assert.ok(entry?.hooks.some((h) => h.command.includes("path-guard.mjs") && h.onFailure === "block"));
-  });
+});
+
+// Agent commands are judged by Claude Code deny rules, auto mode and the sandbox, and branches by git hooks and the
+// GitHub ruleset. A plugin hook that parses shell text again only adds latency and false positives.
+describe("no shell-parsing guards", () => {
+  for (const file of ["../hooks/hooks.json", "../hooks/codex-hooks.json"]) {
+    it(`${file} runs neither branch-guard nor path-guard`, () => {
+      for (const name of scriptsIn(file)) assert.ok(!["branch-guard.mjs", "path-guard.mjs"].includes(name), `${name} is back in ${file}`);
+    });
+  }
 });
 
 describe("manifests", () => {
@@ -45,7 +51,7 @@ describe("manifests", () => {
 });
 
 describe("PreToolUse hook commands", () => {
-  it("covers the branch guard, the background guard and the path guard (Edit and Bash)", () => assert.equal(commands.length, 4));
+  it("has the human-only and background guards as its only fail-closed commands", () => assert.equal(commands.length, 2));
   it("tags agents with a cosmetic hook that is not fail-closed", () => {
     const agent = hooks.PreToolUse.find((entry) => entry.matcher === "Agent");
     assert.ok(agent, "Agent entry missing");

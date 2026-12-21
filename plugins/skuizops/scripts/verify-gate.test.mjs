@@ -54,6 +54,8 @@ describe("verdict", () => {
     const v = verdict({ status: 1, stdout: out, stderr: "" });
     assert.match(v, /line59/);
     assert.doesNotMatch(v, /line0\b/);
+    assert.match(v, /^\[20 earlier lines not shown/);
+    assert.doesNotMatch(verdict({ status: 1, stdout: "one\ntwo", stderr: "" }), /not shown/);
   });
   it("reports a timeout", () => {
     assert.match(verdict({ status: null, error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }), /timed out/);
@@ -79,6 +81,16 @@ describe("verify gate flags changes to its own checks", () => {
     t.sh("add", "-A");
     t.sh("commit", "-q", "-m", "hook");
     assert.match(JSON.parse(t.run().stdout).systemMessage, /\.githooks\/pre-push/);
+  });
+  it("says so for the CI workflow, the deny rules and the review rules", () => {
+    const t = setup(true, { pass: true, git: true });
+    mkdirSync(join(t.project, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(t.project, ".github", "workflows", "verify.yml"), "x");
+    mkdirSync(join(t.project, ".claude"), { recursive: true });
+    writeFileSync(join(t.project, ".claude", "settings.json"), "{}");
+    writeFileSync(join(t.project, "REVIEW.md"), "x");
+    const message = JSON.parse(t.run().stdout).systemMessage;
+    for (const path of [".github/workflows/verify.yml", ".claude/settings.json", "REVIEW.md"]) assert.ok(message.includes(path), `${path} not flagged: ${message}`);
   });
   it("is silent for an ordinary change", () => {
     const t = setup(true, { pass: true, git: true });

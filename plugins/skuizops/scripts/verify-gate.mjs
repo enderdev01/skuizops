@@ -10,7 +10,10 @@ import { join, resolve } from "node:path";
 export function verdict(result) {
   if (result.status === 0) return null;
   if (result.error?.code === "ETIMEDOUT") return "Project verify timed out.";
-  return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-40).join("\n");
+  const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n");
+  // Say what was cut: without the marker the reader takes the tail for the whole output.
+  const cut = lines.length > 40 ? `[${lines.length - 40} earlier lines not shown: run the verify command to see them]\n` : "";
+  return `${cut}${lines.slice(-40).join("\n")}`;
 }
 
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
@@ -64,7 +67,8 @@ export function recordState(cwd, state) {
 }
 
 // A change that can modify the check that judges it makes the check unreliable. shortcut: package.json "scripts" edits are not flagged, add if agents start rewiring them.
-const CHECK_FILES = /^(scripts\/control\.mjs$|scripts\/guard\/|\.claude\/verification\/|\.claude\/skills\/verify\/|\.githooks\/)|(^|\/)(vitest|jest)\.config\.[^/]+$/;
+// CI, its owners and review rules, and the deny rules judge a change the same way the gate does.
+const CHECK_FILES = /^(scripts\/control\.mjs$|scripts\/guard\/|\.claude\/verification\/|\.claude\/skills\/verify\/|\.claude\/settings(\.local)?\.json$|\.githooks\/|\.github\/workflows\/|\.github\/CODEOWNERS$|REVIEW\.md$)|(^|\/)(vitest|jest)\.config\.[^/]+$/;
 
 // Paths changed since the default branch's merge-base (else since HEAD) plus untracked files that match the project's own checks.
 // [] on any git error: fail open.

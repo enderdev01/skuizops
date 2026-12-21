@@ -7,7 +7,6 @@ import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { commandViolation } from "./path-guard.mjs";
 import { commitHint, HOOK_PATHS, installHooks } from "./install-hooks.mjs";
 
 const scripts = fileURLToPath(new URL(".", import.meta.url));
@@ -143,6 +142,17 @@ describe("install-hooks.mjs entry point", () => {
     execFileSync("git", ["-C", dir, "switch", "-q", "-c", "feat/x"]);
     const hint = commitHint(installHooks(dir).root, HOOK_PATHS);
     assert.ok(hint.includes("git add .githooks") && !hint.includes("git switch"), hint);
+  });
+
+  it("names a tracked, modified file by its full path", () => {
+    const dir = repo();
+    const file = join(dir, ".claude", "settings.json");
+    mkdirSync(join(dir, ".claude"));
+    writeFileSync(file, "{}");
+    execFileSync("git", ["-C", dir, "add", "."]);
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "x"]);
+    writeFileSync(file, '{"agent":"skuizops:lemon"}');
+    assert.match(commitHint(dir, [file]), /git add \.claude\/settings\.json &&/);
   });
 
   it("exits non-zero with a message outside a git repository", () => {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { publish } from "./publish.mjs";
 
@@ -86,11 +87,40 @@ describe("publish", () => {
     // Every parameter GitHub's REST schema marks required for a pull_request rule, or the API answers 422.
     assert.deepEqual(body.rules.find((r) => r.type === "pull_request").parameters, {
       required_approving_review_count: 0,
-      dismiss_stale_reviews_on_push: false,
+      dismiss_stale_reviews_on_push: true,
       require_code_owner_review: false,
       require_last_push_approval: false,
-      required_review_thread_resolution: false,
+      required_review_thread_resolution: true,
     });
+    // No workflow in git: requiring a check nothing posts would block every merge.
+    assert.ok(!types.includes("required_status_checks"));
+  });
+
+  it("requires the verify check, pinned to GitHub Actions, when the verify workflow is tracked", async () => {
+    const f = fake({ files: ["README.md", ".github/workflows/verify.yml"] });
+    assert.match(await publish({ exec: f.exec }), /the verify check must pass on an up-to-date branch/);
+    await publish({ confirm: "o/r", exec: f.exec });
+    const body = JSON.parse(f.calls.find((c) => c.line.includes("POST")).input);
+    assert.deepEqual(body.rules.find((r) => r.type === "required_status_checks").parameters, {
+      strict_required_status_checks_policy: true,
+      do_not_enforce_on_create: true,
+      required_status_checks: [{ context: "verify", integration_id: 15368 }],
+    });
+  });
+
+  // The required context is the job name; a job behind `if:` is skipped, and a skipped job counts as passed.
+  for (const [label, url] of [["the project template", "../templates/github/verify.yml"], ["this repo", "../../../.github/workflows/verify.yml"]]) {
+    it(`${label} has the unconditional verify job the ruleset requires`, () => {
+      const text = readFileSync(new URL(url, import.meta.url), "utf8");
+      assert.match(text, /^jobs:\n  verify:\n    name: verify\n/m);
+      assert.match(text, /^on:\n  pull_request:/m);
+      assert.doesNotMatch(text, /^\s+if:/m);
+      assert.match(text, /run: node scripts\/control\.mjs verify$/m);
+    });
+  }
+
+  it("says how to get the required check when the workflow is missing", async () => {
+    assert.match(await publish({ exec: fake().exec }), /no required check: commit \.github\/workflows\/verify\.yml/);
   });
 
   it("a failure in the visibility step reports that the policy step applied", async () => {

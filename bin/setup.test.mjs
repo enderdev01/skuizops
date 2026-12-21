@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, recommendedSkills, setAutoUpdate, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
+import { encodeProjectDir, firstErrorLine, hasPlaywright, hasSession, hasWebUi, installRecommended, hasUserPlugin, offerRecommended, pickMarketplaceAction, pickPluginAction, playwrightInstallCommand, pluginVersion, recommendedSkills, setAutoUpdate, setDenyRules, setLemonAgent, setOutputStyle, welcomePrompt } from "./setup.mjs";
+import { addedTo, DENY } from "../plugins/skuizops/scripts/deny-rules.mjs";
 
 describe("encodeProjectDir", () => {
   it("replaces every non-alphanumeric character with a dash", () => {
@@ -35,10 +36,18 @@ describe("add vs update", () => {
     assert.equal(pickMarketplaceAction([{ name: "other" }]), "add");
     assert.equal(pickMarketplaceAction([{ name: "other" }, { name: "juicebar" }]), "update");
   });
-  it("plugin", () => {
-    assert.equal(pickPluginAction([]), "install");
-    assert.equal(pickPluginAction([{ id: "skuizops@other" }]), "install");
-    assert.equal(pickPluginAction([{ id: "skuizops@juicebar", version: "1" }]), "update");
+  it("plugin: updates only this project's install, never counts a user or other project's one", () => {
+    const here = "/work/a";
+    const at = (scope, projectPath, version = "1") => ({ id: "skuizops@juicebar", scope, projectPath, version });
+    assert.equal(pickPluginAction([], here), "install");
+    assert.equal(pickPluginAction([{ id: "skuizops@other", scope: "project", projectPath: here }], here), "install");
+    assert.equal(pickPluginAction([at("user")], here), "install");
+    assert.equal(pickPluginAction([at("project", "/work/b")], here), "install");
+    assert.equal(pickPluginAction([at("project", "/work/b"), at("project", here)], here), "update");
+    assert.equal(pluginVersion([at("project", "/work/b", "1"), at("project", here, "2")], here), "2");
+    assert.equal(pluginVersion([at("user")], here), null);
+    assert.equal(hasUserPlugin([at("project", here)]), false);
+    assert.equal(hasUserPlugin([at("project", here), at("user")]), true);
   });
 });
 
@@ -147,6 +156,54 @@ describe("setLemonAgent", () => {
       const root = withSettings(text);
       assert.deepEqual(setLemonAgent(root), { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" }, text);
       assert.equal(read(root), text);
+    }
+  });
+});
+
+describe("setDenyRules", () => {
+  const withSettings = (text, dir = realpathSync(mkdtempSync(join(tmpdir(), "setup-deny-")))) => {
+    if (text !== undefined) {
+      mkdirSync(join(dir, ".claude"), { recursive: true });
+      writeFileSync(join(dir, ".claude", "settings.json"), text);
+    }
+    return dir;
+  };
+  const read = (root) => JSON.parse(readFileSync(join(root, ".claude", "settings.json"), "utf8"));
+  // Never the real ~/.config/skuizops: the record of added rules goes to a throwaway home.
+  const env = () => ({ HOME: mkdtempSync(join(tmpdir(), "setup-deny-home-")) });
+
+  it("creates the file with every rule, records them, then skips", () => {
+    const root = withSettings();
+    const e = env();
+    assert.deepEqual(setDenyRules(root, { env: e }), { status: "ok", message: `added ${DENY.length} rules` });
+    assert.deepEqual(read(root).permissions.deny, DENY);
+    assert.deepEqual(addedTo(join(root, ".claude", "settings.json"), e), DENY);
+    assert.deepEqual(setDenyRules(root, { env: e }), { status: "skip", message: "already set" });
+  });
+  it("keeps the user's keys and rules, and records only what it added", () => {
+    const root = withSettings(`{"agent":"mine","permissions":{"deny":["Read(secrets/**)","${DENY[0]}"]}}`);
+    const e = env();
+    assert.equal(setDenyRules(root, { env: e }).status, "ok");
+    const s = read(root);
+    assert.equal(s.agent, "mine");
+    assert.deepEqual(s.permissions.deny, ["Read(secrets/**)", ...DENY]);
+    assert.deepEqual(addedTo(join(root, ".claude", "settings.json"), e), DENY.slice(1));
+  });
+  it("anchors the guard paths at the repo root for a subfolder session", () => {
+    const root = withSettings();
+    const sub = join(root, "Game");
+    mkdirSync(sub);
+    assert.equal(setDenyRules(sub, { root, env: env() }).status, "ok");
+    const deny = read(sub).permissions.deny;
+    assert.ok(deny.includes(`Edit(/${root}/.githooks/**)`), deny.join("\n"));
+    assert.ok(deny.includes(`Edit(/${root}/scripts/guard/**)`));
+    assert.ok(deny.includes("Edit(/.githooks/**)"));
+  });
+  it("never overwrites invalid JSON or a non-object", () => {
+    for (const text of ["{nope", "[1]", "null"]) {
+      const root = withSettings(text);
+      assert.equal(setDenyRules(root, { env: env() }).status, "fail", text);
+      assert.equal(readFileSync(join(root, ".claude", "settings.json"), "utf8"), text);
     }
   });
 });

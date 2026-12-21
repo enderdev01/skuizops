@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // One-command setup for a human: npx github:enderdev01/skuizops
-// Installs or updates the marketplace and plugin, turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
+// Installs or updates the marketplace and the plugin for this project (project scope), turns on its auto-update, sets the git hooks and the trust entry, then relaunches Claude Code.
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { setupCodex } from "./codex.mjs";
 import { check, format } from "../plugins/skuizops/scripts/check.mjs";
+import { denyFor, recordAdded, withDeny } from "../plugins/skuizops/scripts/deny-rules.mjs";
 import { commitHint, HOOK_PATHS, installHooks } from "../plugins/skuizops/scripts/install-hooks.mjs";
-import { isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
+import { fold, isMain, isTrusted, real } from "../plugins/skuizops/scripts/scope.mjs";
 import { trust } from "../plugins/skuizops/scripts/trust.mjs";
 
 const run = promisify(execFile);
@@ -22,8 +23,12 @@ const REPO = "enderdev01/skuizops";
 
 export const encodeProjectDir = (dir) => dir.replace(/[^A-Za-z0-9]/g, "-");
 export const pickMarketplaceAction = (list) => (list.some((m) => m.name === MARKETPLACE) ? "update" : "add");
-export const pickPluginAction = (list) => (list.some((p) => p.id === PLUGIN) ? "update" : "install");
-export const pluginVersion = (list) => list.find((p) => p.id === PLUGIN)?.version ?? null;
+// The plugin is installed per project: its hooks and guards must not run in every session of the user.
+// `claude plugin list --json` lists the project-scope installs of every project, so match the one of dir.
+export const pluginHere = (list, dir) => list.find((p) => p.id === PLUGIN && p.scope === "project" && typeof p.projectPath === "string" && fold(p.projectPath) === fold(dir)) ?? null;
+export const pickPluginAction = (list, dir) => (pluginHere(list, dir) ? "update" : "install");
+export const pluginVersion = (list, dir) => pluginHere(list, dir)?.version ?? null;
+export const hasUserPlugin = (list) => list.some((p) => p.id === PLUGIN && p.scope === "user");
 
 const LEMON = "skuizops:lemon";
 // The plugin's name before the rename: that agent no longer exists, so it is ours to replace, not the user's choice.
@@ -47,6 +52,27 @@ export function setLemonAgent(root) {
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(file, `${JSON.stringify({ ...settings, agent: LEMON }, null, 2)}\n`);
   return { status: "ok", message: settings.agent === OLD_LEMON ? `migrated from ${OLD_LEMON}` : "set" };
+}
+
+// Adds the skuizops deny rules to permissions.deny in <dir>/.claude/settings.json, after any rule the user has, and
+// records which ones it added so the uninstaller removes only those. `root` is the repo root when dir is a subfolder.
+export function setDenyRules(dir, { root = dir, env = process.env } = {}) {
+  const file = join(real(dir), ".claude", "settings.json");
+  let settings = {};
+  if (existsSync(file)) {
+    try {
+      settings = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      settings = null;
+    }
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return { status: "fail", message: "fix .claude/settings.json (invalid JSON) and re-run" };
+  }
+  const next = withDeny(settings, denyFor(dir, root));
+  if (!next.added.length) return { status: "skip", message: "already set" };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(next.settings, null, 2)}\n`);
+  recordAdded(file, next.added, env);
+  return { status: "ok", message: `added ${next.added.length} rules` };
 }
 
 // Turns on Claude Code's auto-update for this marketplace in the user's settings (what /plugin > Marketplaces
@@ -271,6 +297,7 @@ const runShown = (cmd, args, cwd) =>
       .on("error", reject)
       .on("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(" ")} failed with ${signal ?? `exit code ${code}`}`)))));
 const claude = (...args) => run("claude", args, { maxBuffer: 1 << 24 });
+const claudeIn = (cwd, ...args) => run("claude", args, { cwd, maxBuffer: 1 << 24 });
 const claudeJson = async (...args) => JSON.parse((await claude(...args)).stdout);
 const gitRoot = async (cwd) => {
   try {
@@ -302,15 +329,21 @@ async function main() {
     return { status: "ok", text: action === "add" ? "added" : "updated" };
   }));
 
+  const root = await gitRoot(cwd);
+  const project = root ?? cwd;
+  // Claude Code reads enabledPlugins from the folder the session starts in: a subfolder session needs its own install.
+  const pluginDirs = root && real(cwd) !== real(root) ? [project, cwd] : [project];
   track(await step("Plugin", async () => {
     const before = await claudeJson("plugin", "list", "--json");
-    env.oldVersion = pluginVersion(before);
-    await claude("plugin", pickPluginAction(before), PLUGIN);
-    env.newVersion = pluginVersion(await claudeJson("plugin", "list", "--json"));
-    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed after the install`);
-    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion}` };
-    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}` };
-    return { status: "skip", text: `already up to date (v${env.newVersion})` };
+    env.oldVersion = pluginVersion(before, project);
+    for (const dir of pluginDirs) await claudeIn(dir, "plugin", pickPluginAction(before, dir), PLUGIN, "--scope", "project");
+    const after = await claudeJson("plugin", "list", "--json");
+    env.newVersion = pluginVersion(after, project);
+    if (!env.newVersion) throw new Error(`${PLUGIN} is not listed for ${project} after the install`);
+    const details = hasUserPlugin(after) ? [`also installed for your user, so it runs in every folder. To keep it to its projects, re-run this setup in each of them, then: claude plugin uninstall ${PLUGIN} --scope user`] : [];
+    if (!env.oldVersion) return { status: "ok", text: `installed v${env.newVersion} for this project`, details };
+    if (env.oldVersion !== env.newVersion) return { status: "ok", text: `v${env.oldVersion} → v${env.newVersion}`, details };
+    return { status: "skip", text: `already up to date (v${env.newVersion})`, details };
   }));
 
   track(await step("Auto-update", async () => {
@@ -320,7 +353,6 @@ async function main() {
     return { status: r.status, text: r.message };
   }));
 
-  const root = await gitRoot(cwd);
   track(await step("Git hooks", async () => {
     if (!root) return { status: "skip", text: "not a git repository" };
     const { actions, backups } = installHooks(cwd);
@@ -330,7 +362,6 @@ async function main() {
     return { status: changes.length ? "ok" : "skip", text: changes.length ? "" : "up to date", details: upToDate ? [...changes, `${upToDate} files up to date`] : changes };
   }));
 
-  const project = root ?? cwd;
   track(await step("Trust", async () => {
     if (isTrusted(project)) return { status: "skip", text: "already trusted" };
     trust(project);
@@ -352,9 +383,22 @@ async function main() {
     return { status: r.status, text: r.message };
   }));
 
+  track(await step("Deny rules", async () => {
+    const r = setDenyRules(project);
+    if (r.status === "fail") throw new Error(r.message);
+    if (r.status === "ok") env.configured.push("added deny rules to .claude/settings.json for secrets, discarding work, skipping git hooks and publishing");
+    return { status: r.status, text: r.message };
+  }));
+
   // Claude Code reads .claude/settings.json only from the folder it starts in: a subfolder session needs its own copy.
   if (root && real(cwd) !== real(root)) {
     const sub = basename(cwd);
+    track(await step(`Deny rules (${sub})`, async () => {
+      const r = setDenyRules(cwd, { root: project });
+      if (r.status === "fail") throw new Error(r.message);
+      if (r.status === "ok") env.configured.push(`added deny rules to ${sub}/.claude/settings.json`);
+      return { status: r.status, text: r.message };
+    }));
     track(await step(`Lemon orchestrator (${sub})`, async () => {
       const r = setLemonAgent(cwd);
       if (r.status === "fail") throw new Error(r.message);
@@ -417,7 +461,7 @@ async function main() {
     process.exit(1);
   }
   out(green("All set"));
-  const hint = root && commitHint(root, [".claude/settings.json", ".claude/output-styles", ...HOOK_PATHS]);
+  const hint = root && commitHint(root, [...pluginDirs.flatMap((d) => [join(real(d), ".claude", "settings.json"), join(real(d), ".claude", "output-styles")]), ...HOOK_PATHS]);
   if (hint) out(dim(hint));
 
   if (process.env.CLAUDECODE) {

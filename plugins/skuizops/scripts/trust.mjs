@@ -1,5 +1,5 @@
 // Add a project to the trust list. Run by the human only, through the /skuizops:trust command
-// (which the model cannot invoke); the Bash guard blocks agents from running this script.
+// (which the model cannot invoke); human-only-guard.mjs blocks agents from running this script.
 //   node trust.mjs [dir]   trust `dir`, or the session's project directory when omitted
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
