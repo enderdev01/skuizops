@@ -7,7 +7,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { commitHint, HOOK_PATHS, installHooks } from "./install-hooks.mjs";
+import { commitHint, HOOK_PATHS, installHooks, pendingSetup } from "./install-hooks.mjs";
 
 const scripts = fileURLToPath(new URL(".", import.meta.url));
 const script = join(scripts, "install-hooks.mjs");
@@ -189,6 +189,22 @@ describe("install-hooks.mjs entry point", () => {
     const files = paste(dir, commitHint(dir, HOOK_PATHS, dir));
     assert.ok(files.includes(".githooks/pre-commit") && !files.some((f) => f.includes(".local-")), files.join());
     assert.equal(commitHint(dir, HOOK_PATHS, dir), "");
+  });
+
+  it("asks git for the status once, however many paths there are", () => {
+    // Decomposed as macOS can report a folder, and a staged rename: git prints both in another form than the path we pass.
+    const paths = ["disen\u0303o/x", "b/new", ".githooks", "clean"];
+    const dir = project("disen\u0303o/x", "b/old", "clean");
+    writeFileSync(join(dir, paths[0]), "changed");
+    execFileSync("git", ["-C", dir, "mv", "b/old", "b/new"]);
+    const trace = join(realpathSync(mkdtempSync(join(tmpdir(), "git-trace-"))), "log");
+    process.env.GIT_TRACE = trace;
+    try {
+      assert.deepEqual(pendingSetup(dir, paths).specs, paths.slice(0, 2));
+    } finally {
+      delete process.env.GIT_TRACE;
+    }
+    assert.equal(readFileSync(trace, "utf8").match(/built-in: git status/g).length, 1);
   });
 
   it("exits non-zero with a message outside a git repository", () => {
