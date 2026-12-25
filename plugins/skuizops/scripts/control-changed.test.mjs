@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { changedPaths, changedVerifyPlan, parseVerifyArgs, versionProblem } from "../../../scripts/control.mjs";
 import { markerPath, recordState, treeState } from "./verify-gate.mjs";
 
@@ -122,6 +122,38 @@ describe("verify --changed on this repo", { concurrency: false }, () => {
     assert.match(r.stdout, /no checks for these paths/);
     const after = marker && existsSync(marker) ? readFileSync(marker, "utf8") : null;
     assert.equal(after, before);
+  });
+
+  it("parses independent modules without executing them and reports every bad file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "syntax-"));
+    try {
+      const files = ["a.mjs", "b.mjs"].map((name) => join(dir, name));
+      for (const file of files) writeFileSync(file, '#!/usr/bin/env node\nexport const x = await import("./missing.mjs");');
+      const paths = files.map((file) => relative(root, file));
+      const valid = run("verify", "--changed", ...paths);
+      assert.equal(valid.status, 0, valid.stdout);
+      for (const file of files) writeFileSync(file, "export const = ;");
+      const invalid = run("verify", "--json", "--changed", ...paths);
+      assert.equal(invalid.status, 1);
+      const output = JSON.parse(invalid.stdout).steps[0].output;
+      for (const file of files) assert.ok(output.includes(file), output);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the real module format for symlinks", () => {
+    const dir = mkdtempSync(join(tmpdir(), "syntax-link-"));
+    try {
+      const link = join(dir, "link.mjs");
+      writeFileSync(join(dir, "target.cjs"), "export default 1;");
+      symlinkSync("target.cjs", link);
+      const result = run("verify", "--changed", relative(root, link));
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stdout, /target.cjs/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("an unknown flag fails", () => {

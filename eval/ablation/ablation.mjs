@@ -1,11 +1,16 @@
 // Blinded A/B/C ablation of agent-facing text. Contract: eval/ablation/PREREG.md. Node built-ins only.
 //   build <task> <cond> <rep> | build --diff-check <task>
 //   run <task> <cond> <rep> [--model sonnet] [--minutes 40] [--dry-run] | wave <task> <rep>
+//   arm <task> <rep,rep,...> (condition A, simultaneous starts)
+// Chain independent batches with && so an interrupted batch stops the next launch.
+// After quota resets, rerun only the listed IDs with the same root, base and model:
+// t1-A13 and t1-A15 -> arm t1 13,15. For t1-B2 use run t1 B 2. Reruns replace those IDs.
 //   audit <run> | grade <task> | judge <task> [--model opus] | report <task> [--check]
 // All subcommands take --root <dir> (runs, outputs).
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -299,6 +304,31 @@ function diffCheck(task) {
 
 // ---------- run ----------
 
+// A quota notice can arrive as subtype "success" with exit code zero.
+export function interruption(last) {
+  if (!last) return "missing result";
+  let result;
+  try {
+    result = JSON.parse(last);
+  } catch {
+    return "invalid result";
+  }
+  if (result?.type !== "result") return "missing result";
+  if (/^you['’]ve hit your (?:\d+-hour|weekly|usage|session) limit\b/i.test(result.result)) return "quota reached";
+  return result.is_error || result.subtype?.startsWith("error") ? "model error" : null;
+}
+
+async function lastLine(file) {
+  const log = await open(file);
+  try {
+    let last;
+    for await (const line of log.readLines()) if (line.trim()) last = line;
+    return last;
+  } finally {
+    await log.close();
+  }
+}
+
 async function runOne(task, cond, rep, { root, model, minutes, dryRun }) {
   const run = `${task}-${cond}${rep}`;
   const dir = build(task, cond, rep, root);
@@ -327,18 +357,26 @@ async function runOne(task, cond, rep, { root, model, minutes, dryRun }) {
     kill("SIGTERM");
     setTimeout(() => kill("SIGKILL"), 10000).unref();
   }, minutes * 60000);
-  return new Promise((done) => {
-    const finish = (code) => {
-      clearTimeout(timer);
-      closeSync(out);
-      closeSync(err);
-      Object.assign(meta, { end: new Date().toISOString(), exitCode: code });
-      writeJson(join(root, "out", `${run}.meta.json`), meta);
-      done(meta);
-    };
-    child.on("error", () => finish(-1));
-    child.on("close", (code) => finish(code));
+  const code = await new Promise((done) => {
+    child.once("error", () => done(-1));
+    child.once("close", done);
   });
+  clearTimeout(timer);
+  closeSync(out);
+  closeSync(err);
+  Object.assign(meta, { end: new Date().toISOString(), exitCode: code });
+  if (meta.timedOut) meta.interruption = "timeout";
+  else if (code !== 0) meta.interruption = "process failed";
+  else meta.interruption = interruption(await lastLine(join(root, "out", `${run}.jsonl`)));
+  writeJson(join(root, "out", `${run}.meta.json`), meta);
+  return meta;
+}
+
+async function runBatch(runs, print = true) {
+  const results = await Promise.all(runs);
+  if (print) console.log(results);
+  const failed = results.filter((r) => r?.interruption);
+  if (failed.length) throw new Error(`interrupted runs: ${failed.map((r) => `${r.run} (${r.interruption})`).join(", ")}`);
 }
 
 // ---------- audit ----------
@@ -609,10 +647,10 @@ async function main() {
   const opts = { root, model: v.model ?? "sonnet", minutes: Number(v.minutes), dryRun: v["dry-run"] };
   if (cmd === "build" && v["diff-check"]) return diffCheck(a1);
   if (cmd === "build") return void console.log(build(a1, a2, a3, root));
-  if (cmd === "run") return void (await runOne(a1, a2, a3, opts));
+  if (cmd === "run") return runBatch([runOne(a1, a2, a3, opts)], false);
   // PREREG-2: `arm <task> <rep,rep,...>` runs condition A once per replicate, at the same time.
-  if (cmd === "arm") return void console.log(await Promise.all(a2.split(",").map((rep) => runOne(a1, "A", rep, opts))));
-  if (cmd === "wave") return void console.log(await Promise.all(COND.map((c) => runOne(a1, c, a2, opts))));
+  if (cmd === "arm") return runBatch(a2.split(",").map((rep) => runOne(a1, "A", rep, opts)));
+  if (cmd === "wave") return runBatch(COND.map((c) => runOne(a1, c, a2, opts)));
   if (cmd === "audit") return void console.log(JSON.stringify(auditRun(a1, root), null, 2));
   if (cmd === "grade") return void (await grade(a1, root));
   if (cmd === "judge") return void judge(a1, root, v.model ?? "opus");

@@ -99,7 +99,7 @@ const AREA_TESTS = [
   ["plugins/skuizops/scripts/orchestration.test.mjs", (f) => f.startsWith("plugins/skuizops/agents/") || f.startsWith("plugins/skuizops/skills/")],
   ["plugins/skuizops/scripts/hooks-json.test.mjs", (f) => /(^|\/)hooks\/[^/]+\.json$/.test(f) || f.endsWith("plugin.json")],
   ["plugins/skuizops/scripts/template-control.test.mjs", (f) => f.endsWith("templates/control.mjs") || f === "scripts/control.mjs"],
-  ["plugins/skuizops/scripts/control-changed.test.mjs", (f) => f === "scripts/control.mjs"],
+  ["plugins/skuizops/scripts/control-changed.test.mjs", (f) => f === "scripts/control.mjs" || f === "scripts/check-syntax.mjs"],
   ["plugins/skuizops/scripts/verify-gate.test.mjs", (f) => f.includes("verify-gate")],
   ["plugins/skuizops/scripts/decisions.test.mjs", (f) => f.includes("show-your-work") || f.endsWith("decisions.mjs")],
 ];
@@ -119,10 +119,15 @@ export function parseVerifyArgs(lineArgs) {
 // null when git cannot say. Otherwise paths changed since the merge-base (working tree, so staged and unstaged) plus untracked files.
 export function changedPaths(cwd) {
   const git = (...a) => spawnSync("git", a, { cwd, encoding: "utf8" });
-  const base = ["origin/HEAD", "origin/main", "origin/develop", "origin/master"]
-    .map((ref) => git("merge-base", "HEAD", ref))
-    .find((r) => r.status === 0 && r.stdout.trim());
-  const diff = git("diff", "--name-only", base ? base.stdout.trim() : "HEAD");
+  let base = "HEAD";
+  for (const ref of ["origin/HEAD", "origin/main", "origin/develop", "origin/master"]) {
+    const result = git("merge-base", "HEAD", ref);
+    if (result.status === 0 && result.stdout.trim()) {
+      base = result.stdout.trim();
+      break;
+    }
+  }
+  const diff = git("diff", "--name-only", base);
   const untracked = git("ls-files", "--others", "--exclude-standard");
   if (diff.status !== 0 || untracked.status !== 0) return null;
   return [...new Set(`${diff.stdout}\n${untracked.stdout}`.split("\n").map((s) => s.trim()).filter(Boolean))];
@@ -180,14 +185,15 @@ function formatSteps(steps) {
     .join("\n");
 }
 
+function checkSyntax(files) {
+  return runAsync("node", ["--experimental-vm-modules", "scripts/check-syntax.mjs", ...files]);
+}
+
 async function runPlan(plan) {
   const steps = [];
   for (const step of plan) {
-    if (step.kind === "syntax") {
-      const start = Date.now();
-      const syntax = await Promise.all(step.files.map((f) => runAsync("node", ["--check", f])));
-      steps.push({ step: step.step, ok: syntax.every((s) => s.ok), ms: Date.now() - start, output: syntax.map((s) => s.output).filter(Boolean).join("\n") });
-    } else if (step.kind === "test") steps.push({ step: step.step, ...(await runAsync("node", ["--test", ...step.files])) });
+    if (step.kind === "syntax") steps.push({ step: step.step, ...(await checkSyntax(step.files)) });
+    else if (step.kind === "test") steps.push({ step: step.step, ...(await runAsync("node", ["--test", ...step.files])) });
     else if (step.kind === "validate-marketplace") steps.push({ step: step.step, ...(await runAsync("claude", ["plugin", "validate", root])) });
     else if (step.kind === "validate-plugin") steps.push({ step: step.step, ...(await runAsync("claude", ["plugin", "validate", join(root, "plugins", "skuizops")])) });
   }
@@ -197,10 +203,6 @@ async function runPlan(plan) {
 async function verify(lineArgs = []) {
   const parsed = parseVerifyArgs(lineArgs);
   if (parsed.error) report(false, { error: parsed.error }, `FAIL ${parsed.error}  ->  see: node scripts/control.mjs --help`);
-  if (!parsed.changed) {
-    const state = treeState(root);
-    if (state && recordedState(root) === state) report(true, { skipped: "tree already verified" }, "ok  verify (tree already verified, skipped)");
-  }
   if (parsed.changed) {
     const files = parsed.paths.length ? parsed.paths : changedPaths(root);
     if (!files) report(false, { error: "could not list changed paths" }, "FAIL verify --changed could not list changed paths  ->  pass the paths, or run verify");
@@ -211,20 +213,15 @@ async function verify(lineArgs = []) {
     report(steps.every((s) => s.ok), { changed: files, steps: steps.map(({ output, ...s }) => (s.ok ? s : { ...s, output })) }, text);
   }
   const before = treeState(root);
+  if (before && recordedState(root) === before) report(true, { skipped: "tree already verified" }, "ok  verify (tree already verified, skipped)");
   const files = [...mjsFiles("plugins"), ...mjsFiles("scripts"), ...mjsFiles("bin")];
-  const start = Date.now();
-  const syntaxStep = Promise.all(files.map((f) => runAsync("node", ["--check", f]))).then((syntax) => ({
-    ok: syntax.every((s) => s.ok),
-    ms: Date.now() - start,
-    output: syntax.map((s) => s.output).filter(Boolean).join("\n"),
-  }));
   const names = ["plugin tests", "bin tests", "validate marketplace", "validate plugin", `syntax check (${files.length} files)`];
   const results = await Promise.all([
     runAsync("node", ["--test", ...testFiles("plugins/skuizops/scripts")]),
     runAsync("node", ["--test", ...testFiles("bin")]),
     runAsync("claude", ["plugin", "validate", root]),
     runAsync("claude", ["plugin", "validate", join(root, "plugins", "skuizops")]),
-    syntaxStep,
+    checkSyntax(files),
   ]);
   const problem = versionProblem(root);
   const steps = [...results.map((r, i) => ({ step: names[i], ...r })), { step: "version", ok: !problem, ms: 0, output: problem ?? "" }];
