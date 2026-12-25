@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { badImports, blindDiff, buildJudgePrompt, claudeArgs, median, parseAudit, parseJudge, parseTap, pickResultRef, scopeOk, scrubEnv, shuffle, verdict } from "./ablation.mjs";
+import { badImports, blindDiff, buildJudgePrompt, claudeArgs, interruption, median, parseAudit, parseJudge, parseTap, pickResultRef, scopeOk, scrubEnv, shuffle, verdict } from "./ablation.mjs";
 
 describe("verdict", () => {
   it("applies the prune rule", () => {
@@ -38,6 +38,20 @@ describe("scrubEnv", () => {
     const a = claudeArgs({ model: "sonnet", pluginDir: "/pl", prompt: "do it" });
     assert.deepEqual(a.slice(-2), ["--", "do it"]);
     assert.equal(a[a.indexOf("--plugin-dir") + 1], "/pl");
+  });
+});
+
+describe("interruption", () => {
+  const success = (result) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result });
+  it("recognizes a quota notice even when the CLI reports success", () => {
+    assert.equal(interruption(success("You've hit your 5-hour limit · resets 3:50pm (America/Lima)")), "quota reached");
+    assert.equal(interruption(success("Fixed handling of You've hit your 5-hour limit")), null);
+  });
+  it("rejects missing, truncated and failed results", () => {
+    assert.equal(interruption(), "missing result");
+    assert.equal(interruption('{"type":"assistant"}'), "missing result");
+    assert.equal(interruption('{"type":'), "invalid result");
+    assert.equal(interruption('{"type":"result","is_error":true}'), "model error");
   });
 });
 
