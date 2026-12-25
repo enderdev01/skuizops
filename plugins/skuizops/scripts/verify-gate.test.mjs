@@ -6,7 +6,8 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verdict } from "./verify-gate.mjs";
+import { createHash } from "node:crypto";
+import { treeState, verdict } from "./verify-gate.mjs";
 
 const gate = fileURLToPath(new URL("./verify-gate.mjs", import.meta.url));
 
@@ -134,6 +135,18 @@ describe("verify gate flow", () => {
     t.sh("commit", "-q", "-m", "more");
     assert.equal(t.run().status, 0);
     assert.equal(t.runs(), 2);
+  });
+  it("keeps the original digest across read boundaries and includes the final byte", () => {
+    const t = setup(true, { git: true });
+    const data = Buffer.alloc(128 * 1024 + 1, 0xff);
+    const path = join(t.project, "loose.bin");
+    writeFileSync(path, data);
+    const head = t.sh("rev-parse", "HEAD").stdout;
+    const expected = createHash("sha256").update(head).update("\0loose.bin\0").update(data).digest("hex");
+    assert.equal(treeState(t.project), `dirty:${expected}`);
+    data[data.length - 1] = 0;
+    writeFileSync(path, data);
+    assert.notEqual(treeState(t.project), `dirty:${expected}`);
   });
   it("a dirty tree verifies once, skips while unchanged, verifies again after any change", () => {
     const t = setup(true, { pass: true, git: true });

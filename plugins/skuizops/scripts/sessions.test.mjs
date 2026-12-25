@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +67,15 @@ describe("sessions", () => {
     assert.deepEqual(readdirSync(r), []);
     run("touch", r, "a", here, NOW);
     assert.deepEqual(readdirSync(r), ["a.json"]);
+  });
+
+  it("touch refreshes an existing entry without resolving the branch", () => {
+    const r = registry();
+    run("start", r, "a", here, NOW - HOUR);
+    const file = join(r, "a.json");
+    utimesSync(file, new Date(NOW - HOUR), new Date(NOW - HOUR));
+    run("touch", r, "a", { get branch() { assert.fail("unexpected branch lookup"); } }, NOW);
+    assert.ok(Math.abs(statSync(file).mtimeMs - NOW) < 2);
   });
 
   it("an unsafe session_id writes nothing", () => {

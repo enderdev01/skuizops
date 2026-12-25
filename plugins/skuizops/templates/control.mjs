@@ -3,7 +3,7 @@
 // Every command supports --json. Exit 0 on success, 1 on failure.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -162,7 +162,18 @@ function treeState() {
   if (diff.status !== 0 || untracked.status !== 0) return null;
   const hash = createHash("sha256").update(head.stdout).update(diff.stdout);
   try {
-    for (const file of untracked.stdout.split("\0").filter(Boolean)) hash.update(`\0${file}\0`).update(readFileSync(join(root, file)));
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (const file of untracked.stdout.split("\0").filter(Boolean)) {
+      hash.update(`\0${file}\0`);
+      const fd = openSync(join(root, file), "r");
+      try {
+        if (!fstatSync(fd).isFile()) return null;
+        let bytes;
+        while ((bytes = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, bytes));
+      } finally {
+        closeSync(fd);
+      }
+    }
   } catch {
     return null;
   }
@@ -210,10 +221,15 @@ function parseVerifyArgs(lineArgs) {
 
 // null when git cannot say. Paths are relative to the project.
 function changedPaths() {
-  const base = ["origin/HEAD", "origin/main", "origin/develop", "origin/master"]
-    .map((ref) => gitQuiet("merge-base", "HEAD", ref))
-    .find((r) => r.status === 0 && r.stdout.trim());
-  const diff = gitQuiet("diff", "--name-only", base ? base.stdout.trim() : "HEAD");
+  let base = "HEAD";
+  for (const ref of ["origin/HEAD", "origin/main", "origin/develop", "origin/master"]) {
+    const result = gitQuiet("merge-base", "HEAD", ref);
+    if (result.status === 0 && result.stdout.trim()) {
+      base = result.stdout.trim();
+      break;
+    }
+  }
+  const diff = gitQuiet("diff", "--name-only", base);
   const untracked = gitQuiet("ls-files", "--others", "--exclude-standard");
   if (diff.status !== 0 || untracked.status !== 0) return null;
   return [...new Set(`${diff.stdout}\n${untracked.stdout}`.split("\n").map((s) => s.trim()).filter(Boolean))];
@@ -236,10 +252,8 @@ async function verify(lineArgs = []) {
   const timeoutMs = Number(timeoutEnv ?? 600000);
   const parsed = parseVerifyArgs(lineArgs);
   if (parsed.error) report(false, { error: parsed.error }, `FAIL ${parsed.error}  ->  see: node scripts/control.mjs --help`);
-  if (!parsed.changed) {
-    const state = treeState();
-    if (state && recordedState() === state) report(true, { skipped: "tree already verified" }, "ok  verify (tree already verified, skipped)");
-  }
+  const before = parsed.changed ? null : treeState();
+  if (before && recordedState() === before) report(true, { skipped: "tree already verified" }, "ok  verify (tree already verified, skipped)");
   let scripts = {};
   try {
     scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts ?? {};
@@ -255,7 +269,6 @@ async function verify(lineArgs = []) {
     changedFiles = parsed.paths.length ? parsed.paths : changedPaths();
     if (!changedFiles) report(false, { error: "could not list changed paths" }, "FAIL verify --changed could not list changed paths  ->  pass the paths, or run verify");
   }
-  const before = parsed.changed ? null : treeState();
   const steps = [];
   for (const step of names) {
     if (parsed.changed) {

@@ -27,7 +27,7 @@ export function message(live, id) {
 }
 
 // Applies one mode to the registry and returns what the hook prints.
-export function run(mode, registry, id, { tree, branch }, now = Date.now()) {
+export function run(mode, registry, id, checkout, now = Date.now()) {
   if (!/^[\w-]+$/.test(id ?? "")) return "";
   const file = (name) => join(registry, `${name}.json`);
   mkdirSync(registry, { recursive: true });
@@ -36,11 +36,12 @@ export function run(mode, registry, id, { tree, branch }, now = Date.now()) {
     try {
       utimesSync(file(id), new Date(now), new Date(now));
     } catch {
-      writeFileSync(file(id), JSON.stringify({ tree, branch, started: now }));
+      writeFileSync(file(id), JSON.stringify({ ...checkout, started: now }));
     }
     return "";
   }
   if (mode !== "start") return "";
+  const { tree, branch } = checkout;
   const live = [];
   for (const name of readdirSync(registry).filter((n) => n.endsWith(".json"))) {
     try {
@@ -64,13 +65,17 @@ function main(mode) {
     const input = JSON.parse(readFileSync(0, "utf8") || "{}");
     const cwd = projectDir(input);
     if (!input.session_id || !inScope(cwd)) return;
-    const common = git(cwd, "rev-parse", "--git-common-dir");
-    const top = git(cwd, "rev-parse", "--show-toplevel");
-    if (common.status !== 0 || top.status !== 0) return;
-    const branch = git(cwd, "symbolic-ref", "--short", "-q", "HEAD");
-    const text = run(mode, join(resolve(cwd, common.stdout.trim()), "skuizops-sessions"), input.session_id, {
-      tree: top.stdout.trim(),
-      branch: branch.status === 0 ? branch.stdout.trim() : "detached",
+    const location = git(cwd, "rev-parse", "--show-toplevel", "--git-common-dir");
+    if (location.status !== 0) return;
+    const [tree, common, extra] = location.stdout.trimEnd().split("\n");
+    if (!tree || !common || extra !== undefined) return;
+    const text = run(mode, join(resolve(cwd, common), "skuizops-sessions"), input.session_id, {
+      tree,
+      // A normal touch only needs the entry's mtime.
+      get branch() {
+        const branch = git(cwd, "symbolic-ref", "--short", "-q", "HEAD");
+        return branch.status === 0 ? branch.stdout.trim() : "detached";
+      },
     });
     if (text) process.stdout.write(`${text}\n`);
   } catch {}

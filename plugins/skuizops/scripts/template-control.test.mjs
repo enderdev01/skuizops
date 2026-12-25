@@ -391,7 +391,7 @@ describe("verify --changed and the recorded tree", () => {
     git("init", "-q");
     git("add", "-A");
     git("commit", "-q", "-m", "init");
-    writeFileSync(join(dir, "dirty.txt"), "x");
+    writeFileSync(join(dir, "dirty.bin"), Buffer.alloc(128 * 1024 + 1, 0xff));
     const first = run();
     assert.equal(first.status, 0, first.stdout);
     assert.match(ran(), /^test\n$/);
