@@ -2,7 +2,7 @@
 // Exit 2 blocks the stop and feeds the failure back to the agent.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { inScope, isMain, isTrusted, projectDir, trustHint } from "./scope.mjs";
 import { join, resolve } from "node:path";
 
@@ -33,7 +33,18 @@ export function treeState(cwd) {
   if (diff.status !== 0 || untracked.status !== 0) return null;
   const hash = createHash("sha256").update(head.stdout).update(diff.stdout);
   try {
-    for (const file of untracked.stdout.split("\0").filter(Boolean)) hash.update(`\0${file}\0`).update(readFileSync(join(cwd, file)));
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (const file of untracked.stdout.split("\0").filter(Boolean)) {
+      hash.update(`\0${file}\0`);
+      const fd = openSync(join(cwd, file), "r");
+      try {
+        if (!fstatSync(fd).isFile()) return null;
+        let bytes;
+        while ((bytes = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, bytes));
+      } finally {
+        closeSync(fd);
+      }
+    }
   } catch {
     return null;
   }
@@ -73,7 +84,14 @@ const CHECK_FILES = /^(scripts\/control\.mjs$|scripts\/guard\/|\.claude\/verific
 // Paths changed since the default branch's merge-base (else since HEAD) plus untracked files that match the project's own checks.
 // [] on any git error: fail open.
 export function changedChecks(cwd) {
-  const base = ["origin/HEAD", "origin/main", "origin/develop"].map((ref) => git(cwd, "merge-base", "HEAD", ref)).find((r) => r.status === 0)?.stdout.trim() || "HEAD";
+  let base = "HEAD";
+  for (const ref of ["origin/HEAD", "origin/main", "origin/develop"]) {
+    const result = git(cwd, "merge-base", "HEAD", ref);
+    if (result.status === 0 && result.stdout.trim()) {
+      base = result.stdout.trim();
+      break;
+    }
+  }
   const diff = git(cwd, "diff", "--name-only", base);
   const untracked = git(cwd, "ls-files", "--others", "--exclude-standard");
   if (diff.status !== 0 || untracked.status !== 0) return [];
@@ -87,10 +105,6 @@ function main() {
   // Hooks only act on projects under the scope roots (~/DEV plus SKUIZOPS_ROOTS).
   if (!inScope(cwd)) process.exit(0);
 
-  // Outside a git repo, always verify. Otherwise skip when this exact tree state was already verified.
-  const state = treeState(cwd);
-  if (state && recordedState(cwd) === state) process.exit(0);
-
   // Prefer the project's control CLI; else an npm "verify" script; else nothing to run.
   let command;
   if (existsSync(join(cwd, "scripts", "control.mjs"))) command = ["node", ["scripts/control.mjs", "verify"]];
@@ -102,6 +116,11 @@ function main() {
     if (scripts.verify) command = ["npm", ["run", "verify", "--silent"]];
   }
   if (!command) process.exit(0);
+
+  // Outside a git repo, always verify. Otherwise skip when this exact tree state was already verified.
+  const state = treeState(cwd);
+  if (state && recordedState(cwd) === state) process.exit(0);
+
   // The command is the project's own code: run it only for projects the human trusted.
   if (!isTrusted(cwd)) {
     process.stdout.write(
