@@ -313,14 +313,14 @@ Cada bloque `█` son 5 ms:
 | Qué se mide | Tiempo | |
 |---|---|---|
 | Arrancar Node sin hacer nada (referencia) | 34 ms | `███████` |
-| `human-only-guard` y `background-guard` en cada comando | 44–47 ms cada uno | `█████████` |
+| `bash-guard` en cada comando (`human-only-guard` y `background-guard` en un solo proceso) | 43 ms de CPU, antes 106 | `█████████` |
 | `branch-guard` en cada commit y push | 38–46 ms | `█████████` |
 | `attribution-guard` en cada commit | 55–56 ms | `███████████` |
 
 Cómo leerlo:
 
 - **Casi todo el tiempo es Node arrancando** (34 ms). La revisión en sí suma entre 5 y 20 ms.
-- **Un comando paga dos revisiones** (`human-only-guard` y `background-guard`); antes pagaba tres, y la más lenta era el parser de bash. Una edición paga solo el lint. Las reglas deny las evalúa Claude Code sin lanzar ningún proceso. El latido que marca la sesión como viva corre en segundo plano con cada herramienta y no la hace esperar.
+- **Un comando espera a un solo proceso** (`bash-guard`), que hace las dos revisiones y solo llama a git cuando va a bloquear; antes esperaba a dos. Una edición paga solo el lint. Las reglas deny las evalúa Claude Code sin lanzar ningún proceso. El latido que marca la sesión como viva corre en segundo plano con cada herramienta y no la hace esperar.
 - **Los tests al terminar cuestan lo que cuesten tus tests.** Con el árbol limpio se ejecutan una vez por commit y después se omiten.
 
 Otros datos:
