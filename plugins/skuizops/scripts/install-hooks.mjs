@@ -13,7 +13,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const templates = join(here, "..", "templates", "githooks");
 const GUARDS = ["branch-guard.mjs", "scope.mjs", "attribution-guard.mjs"];
 
-const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const gitRaw = (root, ...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const git = (...args) => gitRaw(...args).trim();
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const stamp = () => new Date().toISOString().replace(/\D/g, "").replace(/^(\d{8})(\d{6}).*/, "$1-$2");
 
@@ -99,11 +100,15 @@ export const SETUP_COMMIT = "chore: add skuizops setup";
 // `branch` is the work branch to create for them, "" when the current one already is a work branch. Throws outside a git
 // repo. The user's edits the installer backed up (*.local-*) stay out.
 export function pendingSetup(root, paths) {
+  if (!paths.length) return null;
   const noBackups = ":!*.local-*";
-  const status = (...specs) => git(root, "status", "--porcelain", "-uall", "--", ...specs);
-  const changed = paths.filter((p) => status(p, noBackups));
+  // One status for every path: one per path rescans the work tree each time. NFC because macOS can hand us a decomposed name and git prints the composed one.
+  const dirty = gitRaw(root, "status", "--porcelain", "-uall", "--no-renames", "-z", "--", ...paths).split("\0").filter(Boolean).map((entry) => entry.slice(3).normalize());
+  const isBackup = (file) => file.includes(".local-");
+  const under = (path) => dirty.filter((file) => file === path.normalize() || file.startsWith(`${path.normalize()}/`));
+  const changed = paths.filter((p) => under(p).some((file) => !isBackup(file)));
   if (!changed.length) return null;
-  const specs = status(...changed) === status(...changed, noBackups) ? changed : [...changed, noBackups];
+  const specs = changed.some((p) => under(p).some(isBackup)) ? [...changed, noBackups] : changed;
   const current = git(root, "branch", "--show-current");
   const name = "feat/skuizops-setup";
   const free = git(root, "branch", "--list", name) ? `${name}-${stamp()}` : name;

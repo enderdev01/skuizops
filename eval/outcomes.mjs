@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
 // The paths lemon.md calls high risk: the project's own checks, guards and hooks. `dev-factory` is the plugin's old name.
-const HIGH = /^(scripts\/control\.mjs$|scripts\/guard\/|\.claude\/verification\/|\.githooks\/|plugins\/(skuizops|dev-factory)\/(hooks\/|templates\/(githooks\/|control\.mjs$)|scripts\/(branch-guard|path-guard|background-guard|attribution-guard|verify-gate|scope|trust|install-hooks|check-file)\.))/;
+const HIGH = /^(scripts\/control\.mjs$|scripts\/guard\/|\.claude\/verification\/|\.githooks\/|plugins\/(skuizops|dev-factory)\/(hooks\/|templates\/(githooks\/|control\.mjs$)|scripts\/(branch-guard|path-guard|bash-guard|background-guard|attribution-guard|verify-gate|scope|trust|install-hooks|check-file)\.))/;
 const CODE = (p) => p && !/\.md$/i.test(p) && !/\.test\.mjs$/.test(p);
 
 export const isHighRisk = (path) => HIGH.test(path);
