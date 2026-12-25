@@ -289,14 +289,14 @@ Each `█` block is 5 ms:
 | What is measured | Time | |
 |---|---|---|
 | Starting Node and doing nothing (baseline) | 34 ms | `███████` |
-| `human-only-guard` and `background-guard` on each command | 44–47 ms each | `█████████` |
+| `bash-guard` on each command (`human-only-guard` and `background-guard` in one process) | 43 ms of CPU, 106 before | `█████████` |
 | `branch-guard` on each commit and push | 38–46 ms | `█████████` |
 | `attribution-guard` on each commit | 55–56 ms | `███████████` |
 
 How to read it:
 
 - **Almost all of the time is Node starting up** (34 ms). The check itself adds 5 to 20 ms.
-- **A command pays for two checks** (`human-only-guard` and `background-guard`); it used to pay for three, and the slowest was the bash parser. An edit pays only for the lint. Claude Code evaluates the deny rules without starting any process. The heartbeat that marks the session as alive runs in the background with each tool, so no tool waits for it.
+- **A command waits for one process** (`bash-guard`), which does both checks and calls git only when it is about to block; it used to wait for two. An edit pays only for the lint. Claude Code evaluates the deny rules without starting any process. The heartbeat that marks the session as alive runs in the background with each tool, so no tool waits for it.
 - **The tests on finish cost whatever your tests cost.** With a clean tree they run once per commit and are skipped after that.
 
 Other numbers:

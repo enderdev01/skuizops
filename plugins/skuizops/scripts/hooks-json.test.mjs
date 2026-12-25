@@ -13,7 +13,7 @@ const commands = all.filter((command) => command.includes("|| exit 2"));
 function run(command, source) {
   const root = mkdtempSync(join(tmpdir(), "hooks-json-"));
   mkdirSync(join(root, "scripts"));
-  for (const name of ["human-only-guard.mjs", "background-guard.mjs"]) writeFileSync(join(root, "scripts", name), source);
+  writeFileSync(join(root, "scripts", "bash-guard.mjs"), source);
   return spawnSync("sh", ["-c", command], { input: "{}", env: { ...process.env, CLAUDE_PLUGIN_ROOT: root } }).status;
 }
 
@@ -61,7 +61,7 @@ describe("manifests", () => {
 });
 
 describe("PreToolUse hook commands", () => {
-  it("has the human-only and background guards as its only fail-closed commands", () => assert.equal(commands.length, 2));
+  it("has one fail-closed command on Bash: each one costs a Node start on every call", () => assert.equal(commands.length, 1));
   it("tags agents with a cosmetic hook that is not fail-closed", () => {
     const agent = hooks.PreToolUse.find((entry) => entry.matcher === "Agent");
     assert.ok(agent, "Agent entry missing");
