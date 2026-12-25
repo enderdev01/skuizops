@@ -17,7 +17,7 @@ const LEMON_PREAMBLE = `${PREAMBLE} Delegate to the subagents kiwi, fig, mango a
 
 // --- pure helpers (tested) ---
 
-// Claude agent markdown -> { name, description, model, body }. Frontmatter is flat `key: value` lines.
+// Claude agent markdown -> { name, description, model, effort, body }. Frontmatter is flat `key: value` lines.
 export function parseAgent(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!m) throw new Error("agent file has no frontmatter");
@@ -26,20 +26,24 @@ export function parseAgent(text) {
     const kv = /^([\w-]+):\s*(.*)$/.exec(line);
     if (kv) meta[kv[1]] = kv[2].trim();
   }
-  return { name: meta.name, description: meta.description ?? "", model: meta.model, body: m[2].trim() };
+  return { name: meta.name, description: meta.description ?? "", model: meta.model, effort: meta.effort, body: m[2].trim() };
 }
 
 export const codexModel = (claudeModel) => ({ haiku: "gpt-6.1-terra", sonnet: "gpt-6.2-sol" })[claudeModel];
+// Without its own effort a Codex agent inherits the session's, and Astra has levels these models lack ("persistent").
+export const codexEffort = ({ model, effort }) => effort ?? { haiku: "low", sonnet: "medium" }[model];
 
 // Literal multi-line string when possible, else a basic one with \ and " escaped.
 export const tomlMultiline = (s) => (s.includes("'''") ? `"""\n${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}\n"""` : `'''\n${s}\n'''`);
 
 export function agentToml(agent) {
   const model = codexModel(agent.model);
+  const effort = codexEffort(agent);
   return [
     `name = ${JSON.stringify(agent.name)}`,
     `description = ${JSON.stringify(agent.description)}`,
     ...(model ? [`model = ${JSON.stringify(model)}`] : []),
+    ...(effort ? [`model_reasoning_effort = ${JSON.stringify(effort)}`] : []),
     `developer_instructions = ${tomlMultiline(`${PREAMBLE}\n\n${agent.body}`)}`,
     "",
   ].join("\n");
