@@ -19,6 +19,20 @@
   <b>Español</b> · <a href="README.en.md">English</a>
 </p>
 
+<p align="center">Se instala con un comando, dentro de tu proyecto:</p>
+
+```bash
+npx github:enderdev01/skuizops
+```
+
+<p align="center">
+  <img src="docs/install.es.gif" width="720" alt="Demostración del instalador: se elige el idioma, se elige Instalar en el menú, el vaso se llena mientras avanzan los pasos y termina con el proyecto listo">
+</p>
+
+<p align="center">
+  <a href="#instalar">Qué instala</a> · <a href="#modelos">Modelos</a> · <a href="#codex">Codex</a> · <a href="#desinstalar">Desinstalar</a>
+</p>
+
 ---
 
 ## El equipo
@@ -32,6 +46,22 @@ Cada fruta hace un solo trabajo. El modelo caro solo se usa donde hace falta.
 | 🫐 `fig` | Haiku (barato) | Lee salidas largas de tests y builds | Cuando algo falla |
 | 🥭 `mango` | Sonnet (medio) | Implementa una tarea bien definida | Cuando ya se sabe qué construir |
 | 🍒 `cherry` | Sonnet (Opus si es riesgoso) | Comprueba que el cambio funciona, con evidencia | Al terminar un cambio importante |
+
+## Modelos
+
+Listo para **Claude Opus 5.6** y **GPT-6.3 Astra** como modelo de la sesión. `lemon` usa el que elijas; los demás agentes traen el suyo:
+
+| Agente | Claude Code | Codex (esfuerzo) |
+|---|---|---|
+| 🍋 `lemon` | El de tu sesión, por ejemplo Opus 5.6 | El de tu sesión, por ejemplo `gpt-6.3-astra` |
+| 🥝 `kiwi` y 🫐 `fig` | Haiku 5.5 | `gpt-6.1-terra` (`low`) |
+| 🥭 `mango` | Sonnet 5.6 | `gpt-6.2-sol` (`medium`) |
+| 🍒 `cherry` | Sonnet 5.6; Opus 5.6 si es riesgoso | `gpt-6.2-sol` (`medium`) |
+
+- **Claude Code**: Opus 5.6 y Sonnet 5.6 piden la versión 2.1.354 o posterior (`claude update`). Los agentes usan los alias `haiku`, `sonnet` y `opus`, así que pasan solos al modelo nuevo cuando sale. Las versiones de la tabla son las de la API de Anthropic; en Bedrock, Vertex y otros proveedores el alias puede dar una anterior.
+- **Codex**: Terra pide la versión 0.159.0 o posterior, y Astra tiene que aparecer en tu selector de modelos. Los nombres son fijos y se actualizan con skuizops. `cherry` no sube a Astra en los cambios riesgosos.
+
+Comprobado el 2026-12-21 con Claude Code 2.1.354 y Codex CLI 0.179.0: en cada uno, `lemon` corrió en el modelo de la sesión y delegó una búsqueda en `kiwi`, que corrió en el suyo. Es una prueba de funcionamiento, no una medida de calidad.
 
 ## Nada podrido llega a `main`
 
@@ -290,7 +320,7 @@ Cada bloque `█` son 5 ms:
 Cómo leerlo:
 
 - **Casi todo el tiempo es Node arrancando** (34 ms). La revisión en sí suma entre 5 y 20 ms.
-- **Un comando paga dos revisiones** (`human-only-guard` y `background-guard`); antes pagaba tres, y la más lenta era el parser de bash. Una edición paga solo el lint. Las reglas deny las evalúa Claude Code sin lanzar ningún proceso.
+- **Un comando paga dos revisiones** (`human-only-guard` y `background-guard`); antes pagaba tres, y la más lenta era el parser de bash. Una edición paga solo el lint. Las reglas deny las evalúa Claude Code sin lanzar ningún proceso. El latido que marca la sesión como viva corre en segundo plano con cada herramienta y no la hace esperar.
 - **Los tests al terminar cuestan lo que cuesten tus tests.** Con el árbol limpio se ejecutan una vez por commit y después se omiten.
 
 Otros datos:
@@ -298,12 +328,19 @@ Otros datos:
 | Dato | Valor |
 |---|---|
 | Tokens que gasta una revisión que permite la acción | 0 |
-| Tests del plugin y del instalador | 429, todos en verde |
+| Tests del plugin y del instalador | 541, todos en verde |
 | Dependencias | 0 |
 
 Medido en un Apple M1 Pro con Node 26.13.0, mediana de 20 ejecuciones. Para repetirlo: `node scripts/control.mjs bench` (con `--json` para los datos crudos).
 
-> **Lo que no está medido:** si los agentes escriben mejor código, ni cuántos tokens ahorra delegar en Haiku y Sonnet. Depende del modelo y de la tarea, y este repositorio todavía no tiene cómo medirlo.
+**Consumo por tarea**, con las tareas del [eval del repositorio](eval/ablation/RESULTS-3.md) (2026-12-19, versión 1.5, 3 ejecuciones de cada una):
+
+| Tarea | Nota | Costo | Tiempo |
+|---|---|---|---|
+| Cambio normal: `lemon` trabaja solo | 9 de 10 | 0.56 USD | 2.2 min |
+| Cambio riesgoso: `cherry` comprueba con Opus | 9.75 de 10 | 0.69 USD | 2.8 min |
+
+> **Lo que no está medido:** Opus 5.6 y GPT-6.3 Astra. Esas ejecuciones usaron Sonnet 5.5 en la sesión y Opus 5.5 en `cherry`, son dos tareas de un solo repositorio, y no dicen cuánto ahorra delegar en `kiwi` o `fig`.
 
 </details>
 

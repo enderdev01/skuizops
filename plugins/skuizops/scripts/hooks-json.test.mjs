@@ -42,6 +42,16 @@ describe("no shell-parsing guards", () => {
   }
 });
 
+// It runs on every tool call and only marks the session as alive: waiting for it slows every Read and Grep.
+describe("session heartbeat", () => {
+  for (const file of ["../hooks/hooks.json", "../hooks/codex-hooks.json"]) {
+    it(`${file} runs it in the background, and only it`, () => {
+      const background = Object.values(readJson(file).hooks).flat().flatMap((e) => e.hooks).filter((h) => h.async);
+      assert.deepEqual(background.map((h) => h.command.split(" ").pop()), ["touch"]);
+    });
+  }
+});
+
 describe("manifests", () => {
   it("the Claude and Codex manifests have the same name and version", () => {
     const [a, b] = [readJson("../.claude-plugin/plugin.json"), readJson("../.codex-plugin/plugin.json")];

@@ -73,12 +73,13 @@ describe("agent TOML", () => {
     writeFileSync(join(home, ".codex", "agents", "other.toml"), "name = \"other\"\n");
     assert.equal(writeAgents(home).status, "ok");
     const dir = join(home, ".codex", "agents");
-    const expected = { kiwi: "gpt-6.1-terra", fig: "gpt-6.1-terra", mango: "gpt-6.2-sol", cherry: "gpt-6.2-sol" };
-    for (const [name, model] of Object.entries(expected)) {
+    const expected = { kiwi: ["gpt-6.1-terra", "low"], fig: ["gpt-6.1-terra", "low"], mango: ["gpt-6.2-sol", "medium"], cherry: ["gpt-6.2-sol", "medium"] };
+    for (const [name, [model, effort]] of Object.entries(expected)) {
       const text = readFileSync(join(dir, `skuizops-${name}.toml`), "utf8");
       const t = readToml(text);
       assert.equal(t.name, name);
       assert.equal(t.model, model);
+      assert.equal(t.model_reasoning_effort, effort);
       const src = parseAgent(readFileSync(new URL(`../plugins/skuizops/agents/${name}.md`, import.meta.url), "utf8"));
       assert.ok(t.developer_instructions.startsWith("You run inside OpenAI Codex CLI."));
       assert.ok(t.developer_instructions.endsWith(src.body));
@@ -88,8 +89,12 @@ describe("agent TOML", () => {
     assert.deepEqual(readdirSync(dir), ["other.toml"]);
   });
 
-  it("omits model for inherit", () => {
-    assert.ok(!agentToml({ name: "a", description: "d", model: "inherit", body: "b" }).includes("model ="));
+  it("omits model and effort for inherit", () => {
+    assert.doesNotMatch(agentToml({ name: "a", description: "d", model: "inherit", body: "b" }), /^model/m);
+  });
+
+  it("keeps the effort the agent file sets", () => {
+    assert.match(agentToml({ name: "a", description: "d", model: "haiku", effort: "high", body: "b" }), /^model_reasoning_effort = "high"$/m);
   });
 });
 
